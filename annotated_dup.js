@@ -1,5 +1,8 @@
 var annotated_dup =
 [
+    [ "anonymous_namespace{attribute_join.cpp}", "namespaceanonymous__namespace_02attribute__join_8cpp_03.html", [
+      [ "FeatureIndex", "structanonymous__namespace_02attribute__join_8cpp_03_1_1_feature_index.html", "structanonymous__namespace_02attribute__join_8cpp_03_1_1_feature_index" ]
+    ] ],
     [ "anonymous_namespace{Formulation_Manager.cpp}", "namespaceanonymous__namespace_02_formulation___manager_8cpp_03.html", [
       [ "DirectoryCloser", "structanonymous__namespace_02_formulation___manager_8cpp_03_1_1_directory_closer.html", "structanonymous__namespace_02_formulation___manager_8cpp_03_1_1_directory_closer" ]
     ] ],
@@ -28,8 +31,7 @@ var annotated_dup =
       [ "MultiPolygonFeature", "classgeojson_1_1_multi_polygon_feature.html", "classgeojson_1_1_multi_polygon_feature" ],
       [ "Object", "structgeojson_1_1_object.html", "structgeojson_1_1_object" ],
       [ "PointFeature", "classgeojson_1_1_point_feature.html", "classgeojson_1_1_point_feature" ],
-      [ "PolygonFeature", "classgeojson_1_1_polygon_feature.html", "classgeojson_1_1_polygon_feature" ],
-      [ "SentinelFeature", "classgeojson_1_1_sentinel_feature.html", "classgeojson_1_1_sentinel_feature" ]
+      [ "PolygonFeature", "classgeojson_1_1_polygon_feature.html", "classgeojson_1_1_polygon_feature" ]
     ] ],
     [ "hy_features", "namespacehy__features.html", [
       [ "attributes", "namespacehy__features_1_1attributes.html", [
@@ -90,6 +92,7 @@ var annotated_dup =
     ] ],
     [ "ngen", "namespacengen.html", [
       [ "geopackage", "namespacengen_1_1geopackage.html", [
+        [ "AttributeJoinSpec", "structngen_1_1geopackage_1_1_attribute_join_spec.html", "structngen_1_1geopackage_1_1_attribute_join_spec" ],
         [ "GeoPackageReader", "classngen_1_1geopackage_1_1_geo_package_reader.html", "classngen_1_1geopackage_1_1_geo_package_reader" ],
         [ "wkb", "structngen_1_1geopackage_1_1wkb.html", "structngen_1_1geopackage_1_1wkb" ]
       ] ],
@@ -104,6 +107,12 @@ var annotated_dup =
         [ "V2_2GeoPackageHydrofabricReader", "classngen_1_1hydrofabric_1_1_v2__2_geo_package_hydrofabric_reader.html", "classngen_1_1hydrofabric_1_1_v2__2_geo_package_hydrofabric_reader" ],
         [ "V4_0Beta1GeoPackageHydrofabricReader", "classngen_1_1hydrofabric_1_1_v4__0_beta1_geo_package_hydrofabric_reader.html", "classngen_1_1hydrofabric_1_1_v4__0_beta1_geo_package_hydrofabric_reader" ],
         [ "V4_0GeoPackageHydrofabricReader", "classngen_1_1hydrofabric_1_1_v4__0_geo_package_hydrofabric_reader.html", "classngen_1_1hydrofabric_1_1_v4__0_geo_package_hydrofabric_reader" ]
+      ] ],
+      [ "partitioning", "namespacengen_1_1partitioning.html", [
+        [ "details", "namespacengen_1_1partitioning_1_1details.html", [
+          [ "CatchmentNexusLink", "structngen_1_1partitioning_1_1details_1_1_catchment_nexus_link.html", "structngen_1_1partitioning_1_1details_1_1_catchment_nexus_link" ]
+        ] ],
+        [ "NexusContributors", "structngen_1_1partitioning_1_1_nexus_contributors.html", "structngen_1_1partitioning_1_1_nexus_contributors" ]
       ] ],
       [ "serialization", "namespacengen_1_1serialization.html", [
         [ "detail", "namespacengen_1_1serialization_1_1detail.html", [
@@ -168,13 +177,10 @@ var annotated_dup =
       [ "CatchmentOutputsMgr", "classutils_1_1_catchment_outputs_mgr.html", "classutils_1_1_catchment_outputs_mgr" ],
       [ "FeatureDescriptor", "structutils_1_1_feature_descriptor.html", "structutils_1_1_feature_descriptor" ],
       [ "FileChecker", "classutils_1_1_file_checker.html", "classutils_1_1_file_checker" ],
-      [ "FileStreamHandler", "classutils_1_1_file_stream_handler.html", "classutils_1_1_file_stream_handler" ],
       [ "FormulationStepOutput", "structutils_1_1_formulation_step_output.html", "structutils_1_1_formulation_step_output" ],
       [ "NexusOutputsMgr", "classutils_1_1_nexus_outputs_mgr.html", "classutils_1_1_nexus_outputs_mgr" ],
-      [ "NullStream", "classutils_1_1_null_stream.html", "classutils_1_1_null_stream" ],
       [ "OutputField", "structutils_1_1_output_field.html", "structutils_1_1_output_field" ],
       [ "PerNexusCsvOutputMgr", "classutils_1_1_per_nexus_csv_output_mgr.html", "classutils_1_1_per_nexus_csv_output_mgr" ],
-      [ "StreamHandler", "classutils_1_1_stream_handler.html", "classutils_1_1_stream_handler" ],
       [ "time_marker", "structutils_1_1time__marker.html", "structutils_1_1time__marker" ]
     ] ],
     [ "add_to_summed_nexus", "structadd__to__summed__nexus.html", "structadd__to__summed__nexus" ],
@@ -215,12 +221,9 @@ var annotated_dup =
     [ "Network_Test", "class_network___test.html", "class_network___test" ],
     [ "Network_Test1", "class_network___test1.html", "class_network___test1" ],
     [ "Network_Test2", "class_network___test2.html", "class_network___test2" ],
-    [ "Network_Test3", "class_network___test3.html", "class_network___test3" ],
-    [ "Nexus_Remote_Test", "class_nexus___remote___test.html", "class_nexus___remote___test" ],
     [ "Nexus_Test", "class_nexus___test.html", "class_nexus___test" ],
     [ "NgenSimulation", "class_ngen_simulation.html", "class_ngen_simulation" ],
     [ "NullForcingProvider", "class_null_forcing_provider.html", "class_null_forcing_provider" ],
-    [ "Partition_One", "class_partition___one.html", "class_partition___one" ],
     [ "PartitionData", "struct_partition_data.html", "struct_partition_data" ],
     [ "Partitions_Parser", "class_partitions___parser.html", "class_partitions___parser" ],
     [ "PerFormulationStepOutput", "struct_per_formulation_step_output.html", "struct_per_formulation_step_output" ],

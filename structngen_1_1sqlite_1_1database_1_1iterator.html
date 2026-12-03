@@ -138,10 +138,10 @@ Public Member Functions</h2></td></tr>
 <tr class="memitem:a0dcf2ec7c20cec650f3e25a1ed336213" id="r_a0dcf2ec7c20cec650f3e25a1ed336213"><td class="memItemLeft" align="right" valign="top">int&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a0dcf2ec7c20cec650f3e25a1ed336213">find</a> (const std::string &amp;name) const noexcept</td></tr>
 <tr class="memdesc:a0dcf2ec7c20cec650f3e25a1ed336213"><td class="mdescLeft">&#160;</td><td class="mdescRight">Return the column index for a named column.  <br /></td></tr>
 <tr class="separator:a0dcf2ec7c20cec650f3e25a1ed336213"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a3bc5442326ea46d3d6a0f4f156c7c21c" id="r_a3bc5442326ea46d3d6a0f4f156c7c21c"><td class="memItemLeft" align="right" valign="top">const boost::span&lt; const std::string &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a3bc5442326ea46d3d6a0f4f156c7c21c">columns</a> () const noexcept</td></tr>
+<tr class="memitem:a3bc5442326ea46d3d6a0f4f156c7c21c" id="r_a3bc5442326ea46d3d6a0f4f156c7c21c"><td class="memItemLeft" align="right" valign="top">const std::span&lt; const std::string &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a3bc5442326ea46d3d6a0f4f156c7c21c">columns</a> () const noexcept</td></tr>
 <tr class="memdesc:a3bc5442326ea46d3d6a0f4f156c7c21c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Get a span of column names.  <br /></td></tr>
 <tr class="separator:a3bc5442326ea46d3d6a0f4f156c7c21c"><td class="memSeparator" colspan="2">&#160;</td></tr>
-<tr class="memitem:a0346a3c803f1288c2eb75374d5d8299d" id="r_a0346a3c803f1288c2eb75374d5d8299d"><td class="memItemLeft" align="right" valign="top">const boost::span&lt; const int &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a0346a3c803f1288c2eb75374d5d8299d">types</a> () const noexcept</td></tr>
+<tr class="memitem:a0346a3c803f1288c2eb75374d5d8299d" id="r_a0346a3c803f1288c2eb75374d5d8299d"><td class="memItemLeft" align="right" valign="top">const std::span&lt; const int &gt;&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a0346a3c803f1288c2eb75374d5d8299d">types</a> () const noexcept</td></tr>
 <tr class="memdesc:a0346a3c803f1288c2eb75374d5d8299d"><td class="mdescLeft">&#160;</td><td class="mdescRight">Get a span of column types.  <br /></td></tr>
 <tr class="separator:a0346a3c803f1288c2eb75374d5d8299d"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a90879e8863f92c590b3de551f5fd6b87" id="r_a90879e8863f92c590b3de551f5fd6b87"><td class="memTemplParams" colspan="2">template&lt;typename Tp &gt; </td></tr>
@@ -258,7 +258,7 @@ Private Attributes</h2></td></tr>
 <p>Get a span of column names. </p>
 <dl class="section return"><dt>Returns</dt><dd>column names as a span of strings </dd></dl>
 
-<p class="reference">Referenced by <a class="el" href="namespacengen_1_1geopackage.html#a67b01588a1bf9eb4b1d44b839f487dc8">ngen::geopackage::build_properties()</a>.</p>
+<p class="reference">Referenced by <a class="el" href="namespacengen_1_1geopackage.html#a67b01588a1bf9eb4b1d44b839f487dc8">ngen::geopackage::build_properties()</a>, and <a class="el" href="namespaceanonymous__namespace_02attribute__join_8cpp_03.html#a7cc4bb9d7054b527d35eaadfb29afd84">anonymous_namespace{attribute_join.cpp}::join_indexed()</a>.</p>
 
 </div>
 </div>
@@ -318,7 +318,7 @@ Private Attributes</h2></td></tr>
 <dd>
 false if there is more rows available </dd></dl>
 
-<p class="reference">Referenced by <a class="el" href="classngen_1_1sqlite_1_1database.html#afbd93fe1ea01d3414f1685e10ccef98c">ngen::sqlite::database::columns()</a>, and <a class="el" href="classngen_1_1geopackage_1_1_geo_package_reader.html#a902fd38093b5aba6437d146999453f74">ngen::geopackage::GeoPackageReader::read()</a>.</p>
+<p class="reference">Referenced by <a class="el" href="classngen_1_1sqlite_1_1database.html#afbd93fe1ea01d3414f1685e10ccef98c">ngen::sqlite::database::columns()</a>, <a class="el" href="namespaceanonymous__namespace_02attribute__join_8cpp_03.html#a7cc4bb9d7054b527d35eaadfb29afd84">anonymous_namespace{attribute_join.cpp}::join_indexed()</a>, and <a class="el" href="classngen_1_1geopackage_1_1_geo_package_reader.html#a902fd38093b5aba6437d146999453f74">ngen::geopackage::GeoPackageReader::read()</a>.</p>
 
 </div>
 </div>
@@ -354,7 +354,7 @@ false if there is more rows available </dd></dl>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>int index of given column name, or -1 if not found. </dd></dl>
 
-<p class="reference">Referenced by <a class="el" href="#a0cc44976c6aa6db9b660d5b3ccaa8910">get()</a>.</p>
+<p class="reference">Referenced by <a class="el" href="#a0cc44976c6aa6db9b660d5b3ccaa8910">get()</a>, and <a class="el" href="namespaceanonymous__namespace_02attribute__join_8cpp_03.html#a7cc4bb9d7054b527d35eaadfb29afd84">anonymous_namespace{attribute_join.cpp}::join_indexed()</a>.</p>
 
 </div>
 </div>
@@ -434,7 +434,7 @@ template&lt;typename Tp &gt; </div>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>T value at column <code>col</code> </dd></dl>
 
-<p class="reference">Referenced by <a class="el" href="namespacengen_1_1geopackage.html#a8d202ec339efee024c4ebe82cd46c1bd">ngen::geopackage::build_geometry()</a>, <a class="el" href="classngen_1_1sqlite_1_1database.html#afbd93fe1ea01d3414f1685e10ccef98c">ngen::sqlite::database::columns()</a>, <a class="el" href="#a0cc44976c6aa6db9b660d5b3ccaa8910">get()</a>, and <a class="el" href="classngen_1_1geopackage_1_1_geo_package_reader.html#a902fd38093b5aba6437d146999453f74">ngen::geopackage::GeoPackageReader::read()</a>.</p>
+<p class="reference">Referenced by <a class="el" href="namespacengen_1_1geopackage.html#a8d202ec339efee024c4ebe82cd46c1bd">ngen::geopackage::build_geometry()</a>, <a class="el" href="classngen_1_1sqlite_1_1database.html#afbd93fe1ea01d3414f1685e10ccef98c">ngen::sqlite::database::columns()</a>, <a class="el" href="#a0cc44976c6aa6db9b660d5b3ccaa8910">get()</a>, <a class="el" href="namespacengen_1_1geopackage.html#ada9e086665f124d573948b484dbee0f1">ngen::geopackage::get_property()</a>, <a class="el" href="namespaceanonymous__namespace_02attribute__join_8cpp_03.html#a7cc4bb9d7054b527d35eaadfb29afd84">anonymous_namespace{attribute_join.cpp}::join_indexed()</a>, and <a class="el" href="classngen_1_1geopackage_1_1_geo_package_reader.html#a902fd38093b5aba6437d146999453f74">ngen::geopackage::GeoPackageReader::read()</a>.</p>
 
 </div>
 </div>
@@ -501,7 +501,7 @@ template&lt;typename Tp &gt; </div>
 <p>Step into the next row of a SQLite query. </p>
 <p>If the query is finished, <a class="el" href="#a6c3b0d6cb4ca0421cc85ce2f20789cb9" title="Step into the next row of a SQLite query.">next()</a> acts idempotently, but will change <a class="el" href="#a414bfb5bcf89420ad2540faf300cf6b6" title="Check if a row iterator is finished.">done()</a> to return true. </p><dl class="section return"><dt>Returns</dt><dd>sqlite_iter&amp; returns itself </dd></dl>
 
-<p class="reference">Referenced by <a class="el" href="#aa528d58aeac36df28dd2b36c7a774c49">iterator()</a>, <a class="el" href="namespacengen_1_1hydrofabric.html#aa66b683bafe61eca03e43808d460e99f">ngen::hydrofabric::build_divide_toid_lookup()</a>, <a class="el" href="classngen_1_1sqlite_1_1database.html#afbd93fe1ea01d3414f1685e10ccef98c">ngen::sqlite::database::columns()</a>, and <a class="el" href="classngen_1_1geopackage_1_1_geo_package_reader.html#a902fd38093b5aba6437d146999453f74">ngen::geopackage::GeoPackageReader::read()</a>.</p>
+<p class="reference">Referenced by <a class="el" href="#aa528d58aeac36df28dd2b36c7a774c49">iterator()</a>, <a class="el" href="namespacengen_1_1hydrofabric.html#aa66b683bafe61eca03e43808d460e99f">ngen::hydrofabric::build_divide_toid_lookup()</a>, <a class="el" href="classngen_1_1sqlite_1_1database.html#afbd93fe1ea01d3414f1685e10ccef98c">ngen::sqlite::database::columns()</a>, <a class="el" href="namespaceanonymous__namespace_02attribute__join_8cpp_03.html#a7cc4bb9d7054b527d35eaadfb29afd84">anonymous_namespace{attribute_join.cpp}::join_indexed()</a>, and <a class="el" href="classngen_1_1geopackage_1_1_geo_package_reader.html#a902fd38093b5aba6437d146999453f74">ngen::geopackage::GeoPackageReader::read()</a>.</p>
 
 </div>
 </div>
@@ -609,7 +609,7 @@ template&lt;typename Tp &gt; </div>
 <p>Get a span of column types. </p>
 <p>See <a href="https://www.sqlite.org/datatype3.html">https://www.sqlite.org/datatype3.html</a> for type affinities. The integers are the affinity for data types. </p><dl class="section return"><dt>Returns</dt><dd>column types as a span of ints </dd></dl>
 
-<p class="reference">Referenced by <a class="el" href="namespacengen_1_1geopackage.html#a67b01588a1bf9eb4b1d44b839f487dc8">ngen::geopackage::build_properties()</a>.</p>
+<p class="reference">Referenced by <a class="el" href="namespacengen_1_1geopackage.html#a67b01588a1bf9eb4b1d44b839f487dc8">ngen::geopackage::build_properties()</a>, and <a class="el" href="namespaceanonymous__namespace_02attribute__join_8cpp_03.html#a7cc4bb9d7054b527d35eaadfb29afd84">anonymous_namespace{attribute_join.cpp}::join_indexed()</a>.</p>
 
 </div>
 </div>
@@ -762,7 +762,7 @@ template&lt;typename Tp &gt; </div>
 <div id="nav-path" class="navpath"><!-- id is needed for treeview function! -->
   <ul>
     <li class="navelem"><a class="el" href="namespacengen.html">ngen</a></li><li class="navelem"><a class="el" href="namespacengen_1_1sqlite.html">sqlite</a></li><li class="navelem"><a class="el" href="classngen_1_1sqlite_1_1database.html">database</a></li><li class="navelem"><a class="el" href="structngen_1_1sqlite_1_1database_1_1iterator.html">iterator</a></li>
-    <li class="footer">Generated on Tue Nov 10 2026 16:56:33 for NGen by <a href="https://www.doxygen.org/index.html"><img class="footer" src="doxygen.svg" width="104" height="31" alt="doxygen"/></a> 1.12.0 </li>
+    <li class="footer">Generated on Thu Dec 3 2026 15:24:00 for NGen by <a href="https://www.doxygen.org/index.html"><img class="footer" src="doxygen.svg" width="104" height="31" alt="doxygen"/></a> 1.12.0 </li>
   </ul>
 </div>
 </body>

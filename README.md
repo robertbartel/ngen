@@ -1,7 +1,7 @@
 ![](https://github.com/noaa-owp/ngen/workflows/Testing%20and%20Validation/badge.svg)
 [![](https://github.com/noaa-owp/ngen/workflows/Documentation/badge.svg)](https://noaa-owp.github.io/ngen/)
 
-# Next Gen Water Modeling Framework Prototype
+# NextGen Water Modeling Engine (ngen)
 [![July 2020 webinar recording](https://img.youtube.com/vi/6XKPX4g9agY/0.jpg)](https://www.youtube.com/watch?v=6XKPX4g9agY)
 
 [July 2020 webinar slide deck](./doc/presentations/Next_Generation_Modeling_System_Seminar-15July2020.pdf)
@@ -52,11 +52,10 @@ To run the *ngen* engine, the following command line positional arguments are su
 - _nexus_data_path_ -- path to nexus data geojson input file
 - _nexus subset ids_ -- list of comma separated ids (NO SPACES!!!) to subset the nexus data, i.e. 'nex-0,nex-1', an empty string or "all" will use all nexus points
 - _realization_config_path_ -- path to json configuration file for realization/formulations associated with the hydrofabric inputs
-- _partition_config_path_ -- path to the partition json config file, when using the driver with [distributed processing](doc/DISTRIBUTED_PROCESSING.md).
-- `--subdivided-hydrofabric` -- an explicit, optional flag, when using the driver with [distributed processing](doc/DISTRIBUTED_PROCESSING.md), to indicate to the driver processes that they should operate on process-specific subdivided hydrofabric files.
+- _partition_config_path_ -- path to the partition json config file, when using the driver with [distributed processing](doc/DISTRIBUTED_PROCESSING.md), or `--auto-partition` to [partition automatically](doc/DISTRIBUTED_PROCESSING.md#automatic-partitioning) during initialization, as is done when it is omitted.
 
-An example of a complete invocation to run a subset of a hydrofabric.  If the realization configuration doesn't contain catchment definitions for the subset keys provided, the default `global` configuration is used.  Alternatively, if the realization configuration contains definitions that are not in the subset (or hydrofabric) keys, then a warning is produced and the formulation isn't created.
-`./cmake-build-debug/ngen ./data/catchment_data.geojson "cat-27,cat-52" ./data/nexus_data.geojson "nex-26,nex-34" ./data/example_realization_config.json`
+An example of a complete invocation to run a subset of a hydrofabric.  If the realization configuration doesn't contain catchment definitions for the subset keys provided, the default `global` configuration is used.  Alternatively, if the realization configuration contains definitions that are not in the subset (or hydrofabric) keys, then a warning is produced and the formulation isn't created.  The example realization configurations under `data/` refer to BMI module libraries built under the build directory (in `extern-libs/` and `test-libs/`), and the `data` directory is symlinked into the build directory, so run these examples from inside the build directory:
+`cd cmake-build-debug && ./ngen ./data/catchment_data.geojson "cat-27,cat-52" ./data/nexus_data.geojson "nex-26,nex-34" ./data/example_realization_config.json`
 
 To simulate every catchment in the input hydrofabric, leave the subset lists empty, or use "all" i.e.:
 `ngen ./data/catchment_data.geojson "" ./data/nexus_data.geojson "" ./data/refactored_example_realization_config.json`
@@ -68,18 +67,18 @@ Examples specific to running with with distributed processing can be found [here
 
 The project uses the **Google Test** framework for creating automated tests for C++ code.
 
-To execute the full collection of automated C++ tests, run the `test_all` target in **CMake**, then execute the generated executable.  Alternatively, replace `test_all` with `test_unit` or `test_integration` to run only those tests.
+To execute the full collection of automated C++ tests, run the `test_all` target in **CMake**, then execute the generated executable from inside the build directory, where the tests find the testing BMI modules and data.  Alternatively, replace `test_all` with `test_unit` or `test_integration` to run only those tests.
 For example:
   
     cmake --build cmake-build-debug --target test_all -- -j 4
-    ./cmake-build-debug/test/test_all
+    cd cmake-build-debug && ./test/test_all
     
 Or, if the build system has not yet been properly generated:
 
     git submodule update --init --recursive -- test/googletest
     cmake -DCMAKE_BUILD_TYPE=Debug -DNGEN_WITH_TESTS:BOOL=ON -B cmake-build-debug -S .
     cmake --build cmake-build-debug --target test_all -- -j 4
-    ./cmake-build-debug/test/test_all
+    cd cmake-build-debug && ./test/test_all
 
 See the [Testing ReadMe](test/README.md) file and [wiki/Quickstart](https://github.com/NOAA-OWP/ngen/wiki/NGen-Tutorial) for a more thorough discussion of testing.
 
