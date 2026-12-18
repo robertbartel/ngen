@@ -1358,4 +1358,44 @@ TEST_F(Bmi_Py_Adapter_Test, DISABLED_GetGridNodesPerFace_0_a) {
     ASSERT_TRUE(false);
 }
 
+/** Test that a model given an empty init config is initialized without any init config file. */
+TEST_F(Bmi_Py_Adapter_Test, Initialize_no_init_config_a) {
+    size_t ex_index = 0;
+
+    Bmi_Py_Adapter no_file_adapter(examples[ex_index].module_name, "", examples[ex_index].module_name, true);
+    no_file_adapter.Initialize();
+    examples[ex_index].adapter->Initialize();
+
+    // With nothing set, the model has the values that the fixture's init config file gives
+    ASSERT_EQ(GetValue<double>(no_file_adapter, "time_step_seconds")[0],
+              GetValue<double>(*examples[ex_index].adapter, "time_step_seconds")[0]);
+    ASSERT_EQ(GetValue<double>(no_file_adapter, "initial_time")[0],
+              GetValue<double>(*examples[ex_index].adapter, "initial_time")[0]);
+    ASSERT_EQ(GetValue<double>(no_file_adapter, "INIT_PARAM_01")[0], 0.0);
+
+    no_file_adapter.Finalize();
+    examples[ex_index].adapter->Finalize();
+}
+
+/** Test that the init config values and the init param bank can be set and read back. */
+TEST_F(Bmi_Py_Adapter_Test, SetValue_init_param_a) {
+    size_t ex_index = 0;
+
+    Bmi_Py_Adapter no_file_adapter(examples[ex_index].module_name, "", examples[ex_index].module_name, true);
+    no_file_adapter.Initialize();
+
+    double time_step_seconds = 1800;
+    no_file_adapter.SetValue("time_step_seconds", &time_step_seconds);
+    ASSERT_EQ(GetValue<double>(no_file_adapter, "time_step_seconds")[0], time_step_seconds);
+    ASSERT_EQ(no_file_adapter.GetTimeStep(), time_step_seconds);
+
+    double value = 1234.625;
+    no_file_adapter.SetValue("INIT_PARAM_32", &value);
+    ASSERT_EQ(GetValue<double>(no_file_adapter, "INIT_PARAM_32")[0], value);
+    ASSERT_EQ(GetValue<double>(no_file_adapter, "INIT_PARAM_31")[0], 0.0);
+    ASSERT_THROW(GetValue<double>(no_file_adapter, "INIT_PARAM_33"), std::exception);
+
+    no_file_adapter.Finalize();
+}
+
 #endif // NGEN_BMI_PY_TESTS_ACTIVE

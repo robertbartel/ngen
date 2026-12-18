@@ -1,5 +1,6 @@
 # Need these for BMI
 # This is needed for get_var_bytes
+import os
 import pickle
 from pathlib import Path
 
@@ -25,6 +26,10 @@ NGEN_SERIALIZATION_FREE   = 'ngen::serialization_free'
 NGEN_SERIALIZATION_SIZE   = 'ngen::serialization_size'
 NGEN_SERIALIZATION_STATE  = 'ngen::serialization_state'
 
+# Size of the bank of generic init params (config key and BMI variable name INIT_PARAM_01 .. INIT_PARAM_32)
+INIT_PARAM_COUNT = 32
+INIT_PARAM_NAME_PREFIX = 'INIT_PARAM_'
+
 class UnknownBMIVariable(RuntimeError):
     pass
 
@@ -46,6 +51,13 @@ class bmi_model(Bmi):
         self.grid_2: Grid = Grid(2, 3, GridType.rectilinear) #Grid 2 is a 3 dimensional grid
 
         self._grids = [self.grid_0, self.grid_1, self.grid_2]
+
+        # Bank of generic, otherwise unused init params; each can be given in the init config file or set
+        # via set_value, so both ways of initializing can be compared.
+        self._init_params = np.zeros(INIT_PARAM_COUNT, dtype=float)
+        # Benchmark mode (env var TEST_BMI_INIT_BENCH is set): the model advertises no input variables and
+        # OUTPUT_VAR_2 reports _init_checksum(), so what an instance was initialized with can be observed.
+        self._init_bench_mode = False
 
         #TODO this can be done more elegantly using a more coherent data structure representing a BMI variable
         self._grid_map = {'INPUT_VAR_1': self.grid_0, 'INPUT_VAR_2': self.grid_0, 'GRID_VAR_1': self.grid_1,
@@ -127,21 +139,33 @@ class bmi_model(Bmi):
         self._var_units_map = {long_name:self._var_name_units_map[long_name][1] for long_name in self._var_name_units_map.keys()}
         
         # -------------- Read in the BMI configuration -------------------------#
-        if not isinstance(bmi_cfg_file_name, str) or len(bmi_cfg_file_name) == 0:
+        if not isinstance(bmi_cfg_file_name, str):
             raise RuntimeError("No BMI initialize configuration provided, nothing to do...")
 
-        bmi_cfg_file = Path(bmi_cfg_file_name).resolve()
-        if not bmi_cfg_file.is_file():
-            raise RuntimeError("No configuration provided, nothing to do...")
+        self._init_bench_mode = os.environ.get('TEST_BMI_INIT_BENCH') is not None
 
-        with bmi_cfg_file.open('r') as fp:
-            cfg = yaml.safe_load(fp)
+        if len(bmi_cfg_file_name) == 0:
+            # An empty path means there is no init config file: nothing is read here, the defaults stand,
+            # and the values are expected to arrive through set_value.
+            cfg = {'time_step_seconds': 3600, 'initial_time': 0}
+        else:
+            bmi_cfg_file = Path(bmi_cfg_file_name).resolve()
+            if not bmi_cfg_file.is_file():
+                raise RuntimeError("No configuration provided, nothing to do...")
+
+            with bmi_cfg_file.open('r') as fp:
+                cfg = yaml.safe_load(fp)
         self.cfg_bmi = self._parse_config(cfg)
+
+        for key, val in self.cfg_bmi.items():
+            init_param = self._init_param_index(key)
+            if init_param >= 0:
+                self._init_params[init_param] = val
 
         # ------------- Initialize the parameters, inputs and outputs ----------#
         for parm in self._model_parameters_list:
             self._values[self._var_name_map_short_first[parm]] = self.cfg_bmi[parm]
-        for model_input in self.get_input_var_names():
+        for model_input in self._input_var_names:
             #This won't actually allocate the size, just the rank...
             if self._grid_map[model_input].type == GridType.scalar:
                 self._values[model_input] = np.zeros( (), dtype=float)
@@ -165,6 +189,10 @@ class bmi_model(Bmi):
         
         # ------------- Set time step size -----------------------#
         self._values['time_step_size'] = self.cfg_bmi['time_step_seconds']
+
+        # ------------- The init config values, settable by name -----------------------#
+        self._values['initial_time'] = np.full(1, self.cfg_bmi['initial_time'], dtype=float)
+        self._values['time_step_seconds'] = np.full(1, self.cfg_bmi['time_step_seconds'], dtype=float)
 
         # ------------- Initialize a model ------------------------------#
         #self._model = ngen_model(self._values.keys())
@@ -207,6 +235,51 @@ class bmi_model(Bmi):
         """
         update_delta_t = future_time - self._values['current_model_time']
         self._model.run(self._values, update_delta_t)
+        if self._init_bench_mode:
+            self._values['OUTPUT_VAR_2'][...] = self._init_checksum()
+
+    #------------------------------------------------------------
+    @staticmethod
+    def _init_param_index(name: str) -> int:
+        """
+        Get the index in the init param bank for a variable or config key name.
+
+        Parameters
+        ----------
+        name : str
+            The name, e.g. ``INIT_PARAM_07``.
+
+        Returns
+        -------
+        int
+            The 0-based index in the bank, or -1 if the name is not that of a member of the bank.
+        """
+        if not isinstance(name, str) or not name.startswith(INIT_PARAM_NAME_PREFIX):
+            return -1
+        digits = name[len(INIT_PARAM_NAME_PREFIX):]
+        if len(digits) != 2 or not digits.isdigit():
+            return -1
+        number = int(digits)
+        return number - 1 if 1 <= number <= INIT_PARAM_COUNT else -1
+
+    #------------------------------------------------------------
+    def _init_checksum(self) -> float:
+        """
+        Checksum of the values the model is initialized with.
+
+        The time config values plus the init param bank weighted by 1-based position, so that the same
+        values arriving by init config file or by set_value give the same checksum.
+
+        Returns
+        -------
+        float
+            The checksum.
+        """
+        checksum = float(self._values['initial_time'][0]) + float(self._values['time_step_seconds'][0])
+        for i in range(INIT_PARAM_COUNT):
+            checksum += float(i + 1) * float(self._init_params[i])
+        return checksum
+
     #------------------------------------------------------------    
     def finalize( self ):
         """Finalize model."""
@@ -231,6 +304,8 @@ class bmi_model(Bmi):
     #--------------------------------------------------------   
     def get_input_var_names(self):
 
+        if self._init_bench_mode:
+            return []
         return self._input_var_names
 
     def get_output_var_names(self):
@@ -245,7 +320,7 @@ class bmi_model(Bmi):
     #------------------------------------------------------------ 
     def get_input_item_count(self):
         """Get names of input variables."""
-        return len(self._input_var_names)
+        return len(self.get_input_var_names())
 
     #------------------------------------------------------------ 
     def get_output_item_count(self):
@@ -307,6 +382,11 @@ class bmi_model(Bmi):
             return self.grid_2.origin
         if(var_name == "grid_2_units"):
             return self.grid_2.units
+
+        # A member of the init param bank is a one item view of the bank
+        init_param = self._init_param_index(var_name)
+        if init_param >= 0:
+            return self._init_params[init_param:init_param + 1]
 
         if var_name not in self._values.keys():
             raise(UnknownBMIVariable(f"No known variable in BMI model: {var_name}"))
@@ -504,10 +584,16 @@ class bmi_model(Bmi):
             self.grid_2.origin = values
         elif( var_name == 'grid_2_units' ):
             self.grid_2.units = values
-    
+        elif self._init_param_index(var_name) >= 0:
+            self._init_params[self._init_param_index(var_name)] = np.ndarray( (1,), float, values )[0]
         else:
             #values is a FLATTENED array, need to reshape it...
             self._values[var_name][...] = np.ndarray( self._values[var_name].shape, self._values[var_name].dtype, values )
+            # Keep what initialize derives from the time config values in step when they are set here instead
+            if var_name == 'initial_time':
+                self._values['current_model_time'] = float(self._values['initial_time'][0])
+            elif var_name == 'time_step_seconds':
+                self._values['time_step_size'] = float(self._values['time_step_seconds'][0])
 
     #------------------------------------------------------------ 
     def set_value_at_indices(self, var_name: str, indices: np.ndarray, src: np.ndarray):
