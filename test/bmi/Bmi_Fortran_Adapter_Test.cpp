@@ -1757,4 +1757,45 @@ TEST_F(Bmi_Fortran_Adapter_Test, Profile)
     adapter->Finalize();
 }
 
+/** Test that a model given an empty init config is initialized without any init config file. */
+TEST_F(Bmi_Fortran_Adapter_Test, Initialize_no_init_config_a) {
+    Bmi_Fortran_Adapter no_file_adapter(bmi_module_type_name_0, lib_file_name_0, "", true, REGISTRATION_FUNC);
+    no_file_adapter.Initialize();
+    ASSERT_EQ(GetValue<int>(no_file_adapter, "epoch_start_time")[0], 0);
+    ASSERT_EQ(GetValue<double>(no_file_adapter, "INIT_PARAM_01")[0], 0.0);
+    no_file_adapter.Finalize();
+}
+
+/** Test that setting the init config values of a model with no init config file gives what the file gives. */
+TEST_F(Bmi_Fortran_Adapter_Test, Initialize_no_init_config_b) {
+    Bmi_Fortran_Adapter no_file_adapter(bmi_module_type_name_0, lib_file_name_0, "", true, REGISTRATION_FUNC);
+    no_file_adapter.Initialize();
+    adapter->Initialize();
+
+    // The values in the fixture's init config file
+    int epoch_start_time = 1448949600;
+    int num_time_steps = 720;
+    no_file_adapter.SetValue("epoch_start_time", &epoch_start_time);
+    no_file_adapter.SetValue("num_time_steps", &num_time_steps);
+
+    ASSERT_EQ(GetValue<int>(no_file_adapter, "epoch_start_time")[0], GetValue<int>(*adapter, "epoch_start_time")[0]);
+    ASSERT_EQ(GetValue<int>(no_file_adapter, "num_time_steps")[0], GetValue<int>(*adapter, "num_time_steps")[0]);
+    ASSERT_EQ(no_file_adapter.GetEndTime(), adapter->GetEndTime());
+
+    no_file_adapter.Finalize();
+    adapter->Finalize();
+}
+
+/** Test that a member of the init param bank can be set and read back. */
+TEST_F(Bmi_Fortran_Adapter_Test, SetValue_init_param_a) {
+    Bmi_Fortran_Adapter no_file_adapter(bmi_module_type_name_0, lib_file_name_0, "", true, REGISTRATION_FUNC);
+    no_file_adapter.Initialize();
+    double value = 1234.625;
+    no_file_adapter.SetValue("INIT_PARAM_32", &value);
+    ASSERT_EQ(GetValue<double>(no_file_adapter, "INIT_PARAM_32")[0], value);
+    ASSERT_EQ(GetValue<double>(no_file_adapter, "INIT_PARAM_31")[0], 0.0);
+    ASSERT_THROW(GetValue<double>(no_file_adapter, "INIT_PARAM_33"), std::exception);
+    no_file_adapter.Finalize();
+}
+
 #endif  // NGEN_BMI_FORTRAN_LIB_TESTS_ACTIVE

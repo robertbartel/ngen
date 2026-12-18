@@ -142,6 +142,12 @@ module bmitestbmi
   character (len=BMI_MAX_VAR_NAME), target :: &
     input_items(4) = [character(BMI_MAX_VAR_NAME):: 'INPUT_VAR_1', 'INPUT_VAR_2', 'INPUT_VAR_3', 'GRID_VAR_1']
 
+  ! What is advertised as the input variables in benchmark mode: none
+  character (len=BMI_MAX_VAR_NAME), target :: no_input_items(0)
+
+  ! Prefix of the names of the members of the init param bank, e.g. INIT_PARAM_07
+  character (len=*), parameter :: INIT_PARAM_NAME_PREFIX = "INIT_PARAM_"
+
   character (len=BMI_MAX_TYPE_NAME) :: &
     output_type(6) = [character(BMI_MAX_TYPE_NAME):: 'double precision', 'real', 'integer', 'real', 'double precision', 'double precision']
 
@@ -216,6 +222,25 @@ subroutine assert(condition, msg)
   end if
   end subroutine
 
+! Get the index in the init param bank for a variable name, e.g. 7 for "INIT_PARAM_07", or 0 if the name
+! is not that of a member of the bank.
+function init_param_index(name) result(idx)
+  implicit none
+  character (len=*), intent(in) :: name
+  integer :: idx
+  integer :: prefix_length, rc
+  character (len=:), allocatable :: trimmed
+
+  idx = 0
+  trimmed = trim(name)
+  prefix_length = len(INIT_PARAM_NAME_PREFIX)
+  if (len(trimmed) /= prefix_length + 2) return
+  if (trimmed(1:prefix_length) /= INIT_PARAM_NAME_PREFIX) return
+  if (verify(trimmed(prefix_length+1:), "0123456789") /= 0) return
+  read (trimmed(prefix_length+1:), '(i2)', iostat=rc) idx
+  if (rc /= 0 .or. idx < 1 .or. idx > INIT_PARAM_COUNT) idx = 0
+end function init_param_index
+
 function read_init_config(model, config_file) result(bmi_status)
   use, intrinsic :: iso_fortran_env, only: stderr => error_unit
   implicit none
@@ -226,17 +251,20 @@ function read_init_config(model, config_file) result(bmi_status)
   integer(kind=4) :: epoch_start_time
   integer :: num_time_steps, time_step_size
   double precision :: model_end_time
+  ! the init param bank, given in the namelist as init_param(1) = ..., init_param(2) = ..., etc.
+  double precision :: init_param(INIT_PARAM_COUNT)
   !locals
   integer :: rc, fu
   character(len=1000) :: line
   !namelists
-  namelist /test/ epoch_start_time, num_time_steps, time_step_size, model_end_time
+  namelist /test/ epoch_start_time, num_time_steps, time_step_size, model_end_time, init_param
 
   !init values
   epoch_start_time = -1
   num_time_steps = 0
   time_step_size = DEFAULT_TIME_STEP_SIZE
   model_end_time = 0
+  init_param = 0.0d0
 
   ! Check whether file exists.
   inquire (file=config_file, iostat=rc)
@@ -268,6 +296,7 @@ function read_init_config(model, config_file) result(bmi_status)
     model%num_time_steps = num_time_steps
     model%time_step_size = time_step_size
     model%model_end_time = model_end_time
+    model%init_params = init_param
     bmi_status = BMI_SUCCESS
   end if
   close (fu)
@@ -277,13 +306,22 @@ end function read_init_config
 function test_initialize(this, config_file) result (bmi_status)
   class (bmi_test_bmi), intent(out) :: this
   character (len=*), intent(in) :: config_file
-  integer :: bmi_status
+  integer :: bmi_status, env_status
   !initialize the internal grid meta data structures
   call grids(1)%init(0, 0, scalar, none) !the scalar grid
   call grids(2)%init(1, 2, rectilinear, none) !the 2D grid
   call grids(3)%init(2, 3, rectilinear, none) !the 3D grid
 
-  if (len(config_file) > 0) then
+  if (len_trim(config_file) == 0) then
+     ! An empty path means there is no init config file: nothing is read here, the defaults stand, and
+     ! the values are expected to arrive through set_value.
+     this%model%epoch_start_time = 0
+     this%model%num_time_steps = DEFAULT_TIME_STEP_COUNT
+     this%model%time_step_size = DEFAULT_TIME_STEP_SIZE
+     this%model%current_model_time = 0.0
+     this%model%model_end_time = this%model%current_model_time + (this%model%num_time_steps * this%model%time_step_size)
+     bmi_status = BMI_SUCCESS
+  else if (len(config_file) > 0) then
      bmi_status = read_init_config(this%model, config_file)
      this%model%current_model_time = 0.0
      if ( this%model%num_time_steps == 0 .and. this%model%model_end_time == 0) then
@@ -308,6 +346,16 @@ function test_initialize(this, config_file) result (bmi_status)
      bmi_status = BMI_SUCCESS
   else
      bmi_status = BMI_FAILURE
+  end if
+
+  call get_environment_variable("TEST_BMI_INIT_BENCH", status=env_status)
+  ! A status of 1 is for a variable that does not exist
+  this%model%init_bench_mode = (env_status /= 1)
+  if (this%model%init_bench_mode) then
+     ! Defined, so that there is something to read when no inputs are advertised and so none are set
+     this%model%input_var_1 = 0.0d0
+     this%model%input_var_2 = 0.0
+     this%model%input_var_3 = 0
   end if
 
 end function test_initialize
@@ -366,7 +414,11 @@ end function test_finalize
     integer, intent(out) :: count
     integer :: bmi_status
 
-    count = size(input_items)
+    if (this%model%init_bench_mode) then
+      count = 0
+    else
+      count = size(input_items)
+    end if
     bmi_status = BMI_SUCCESS
   end function test_input_item_count
 
@@ -376,7 +428,11 @@ end function test_finalize
     character (*), pointer, intent(out) :: names(:)
     integer :: bmi_status
 
-    names => input_items
+    if (this%model%init_bench_mode) then
+      names => no_input_items
+    else
+      names => input_items
+    end if
     bmi_status = BMI_SUCCESS
   end function test_input_var_names
 
@@ -438,6 +494,23 @@ end function test_finalize
     endif
     if (trim(name) .eq. "test::integer_kind8") then
       type = "integer"
+      bmi_status = BMI_SUCCESS
+      return
+    endif
+
+    !check the init config values and the init param bank
+    select case(trim(name))
+    case("epoch_start_time", "num_time_steps")
+      type = "integer"
+      bmi_status = BMI_SUCCESS
+      return
+    case("time_step_size", "model_end_time")
+      type = "double precision"
+      bmi_status = BMI_SUCCESS
+      return
+    end select
+    if (init_param_index(name) > 0) then
+      type = "double precision"
       bmi_status = BMI_SUCCESS
       return
     endif
@@ -896,9 +969,26 @@ end function test_finalize
     case("test::integer_kind8")
        size = sizeof(this%integer_kind8)
        bmi_status = BMI_SUCCESS
+    case("epoch_start_time")
+       size = sizeof(this%model%epoch_start_time)
+       bmi_status = BMI_SUCCESS
+    case("num_time_steps")
+       size = sizeof(this%model%num_time_steps)
+       bmi_status = BMI_SUCCESS
+    case("time_step_size")
+       size = sizeof(this%model%time_step_size)
+       bmi_status = BMI_SUCCESS
+    case("model_end_time")
+       size = sizeof(this%model%model_end_time)
+       bmi_status = BMI_SUCCESS
     case default
-       size = -1
-       bmi_status = BMI_FAILURE
+       if (init_param_index(name) > 0) then
+          size = sizeof(this%model%init_params(1))
+          bmi_status = BMI_SUCCESS
+       else
+          size = -1
+          bmi_status = BMI_FAILURE
+       end if
     end select
   end function test_var_itemsize
 
@@ -912,7 +1002,19 @@ end function test_finalize
 
     s3 = this%get_var_itemsize(name, item_size)
 
+    ! The members of the init param bank are scalars
+    if (init_param_index(name) > 0) then
+      nbytes = item_size
+      bmi_status = BMI_SUCCESS
+      return
+    end if
+
     select case(name)
+    case("epoch_start_time", "num_time_steps", "time_step_size", "model_end_time")
+      ! The init config values are scalars
+      nbytes = item_size
+      bmi_status = BMI_SUCCESS
+      return
     case("grid_1_shape", "grid_1_spacing", "grid_1_units", "grid_1_origin")
       nbytes = item_size*grids(2)%rank
       bmi_status = BMI_SUCCESS
@@ -1010,6 +1112,14 @@ end function test_finalize
     case("INPUT_VAR_3")
        this%model%input_var_3 = src(1)
        bmi_status = BMI_SUCCESS
+    case("epoch_start_time")
+       this%model%epoch_start_time = src(1)
+       bmi_status = BMI_SUCCESS
+    case("num_time_steps")
+       this%model%num_time_steps = src(1)
+       ! Keep what initialize derives from the time config values in step when they are set here instead
+       this%model%model_end_time = this%model%current_model_time + (this%model%num_time_steps * this%model%time_step_size)
+       bmi_status = BMI_SUCCESS
     case("ngen::serialization_create")
        call this%create_serialization()
        bmi_status = BMI_SUCCESS
@@ -1089,8 +1199,22 @@ end function test_finalize
     case("test::real_kind8")
       this%real_kind8 = src(1)
       bmi_status = BMI_SUCCESS
+    case("time_step_size")
+      this%model%time_step_size = src(1)
+      ! Keep what initialize derives from the time config values in step when they are set here instead
+      this%model%model_end_time = this%model%current_model_time + (this%model%num_time_steps * this%model%time_step_size)
+      bmi_status = BMI_SUCCESS
+    case("model_end_time")
+      this%model%model_end_time = src(1)
+      this%model%num_time_steps = (this%model%model_end_time - this%model%current_model_time) / this%model%time_step_size
+      bmi_status = BMI_SUCCESS
     case default
-       bmi_status = BMI_FAILURE
+       if (init_param_index(name) > 0) then
+          this%model%init_params(init_param_index(name)) = src(1)
+          bmi_status = BMI_SUCCESS
+       else
+          bmi_status = BMI_FAILURE
+       end if
     end select
     ! NOTE, if vars are gridded, then use:
     ! this%model%var = reshape(src, [this%model%n_y, this%model%n_x])
@@ -1148,6 +1272,12 @@ end function test_finalize
        bmi_status = BMI_SUCCESS
     case("OUTPUT_VAR_3")
       dest = [this%model%output_var_3]
+      bmi_status = BMI_SUCCESS
+    case("epoch_start_time")
+      dest = [this%model%epoch_start_time]
+      bmi_status = BMI_SUCCESS
+    case("num_time_steps")
+      dest = [this%model%num_time_steps]
       bmi_status = BMI_SUCCESS
     case("ngen::serialization_size")
       ! Split the stored c_int64_t into its two little-endian halves
@@ -1239,9 +1369,20 @@ end function test_finalize
     case("test::real_kind8")
       dest = [this%real_kind8]
       bmi_status = BMI_SUCCESS
+    case("time_step_size")
+      dest = [this%model%time_step_size]
+      bmi_status = BMI_SUCCESS
+    case("model_end_time")
+      dest = [this%model%model_end_time]
+      bmi_status = BMI_SUCCESS
     case default
-       dest(:) = -1.d0
-       bmi_status = BMI_FAILURE
+       if (init_param_index(name) > 0) then
+          dest = [this%model%init_params(init_param_index(name))]
+          bmi_status = BMI_SUCCESS
+       else
+          dest(:) = -1.d0
+          bmi_status = BMI_FAILURE
+       end if
     end select
     ! NOTE, if vars are gridded, then use:
     ! dest = reshape(this%model%var, [this%model%n_x*this%model%n_y])

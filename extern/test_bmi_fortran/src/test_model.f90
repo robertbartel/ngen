@@ -1,10 +1,20 @@
 module test_model
+    ! Size of the bank of generic init params (BMI variable name INIT_PARAM_01 .. INIT_PARAM_32)
+    integer, parameter :: INIT_PARAM_COUNT = 32
+
     type :: test_bmi_model
         integer(kind=4) :: epoch_start_time
         integer :: num_time_steps
         double precision :: current_model_time
         double precision :: model_end_time
         double precision :: time_step_size
+
+        ! Bank of generic, otherwise unused init params; each can be given in the init config file or set
+        ! via set_value, so both ways of initializing can be compared.
+        double precision :: init_params(INIT_PARAM_COUNT) = 0.0d0
+        ! Benchmark mode (env var TEST_BMI_INIT_BENCH is set): the model advertises no input variables and
+        ! OUTPUT_VAR_1 reports init_checksum(), so what an instance was initialized with can be observed.
+        logical :: init_bench_mode = .false.
 
         double precision :: input_var_1
         real :: input_var_2
@@ -67,9 +77,26 @@ module test_model
         !         end do
         !     end do
         ! end do
+        if( model%init_bench_mode ) then
+            model%output_var_1 = init_checksum(model)
+        endif
         model%current_model_time = model%current_model_time + dt
 
 
     end subroutine run
+
+    ! Checksum of the values the model is initialized with: the time config values plus the init param
+    ! bank weighted by position, so that the same values arriving by init config file or by set_value
+    ! give the same checksum.
+    function init_checksum(model) result(checksum)
+        type(test_bmi_model), intent(in) :: model
+        double precision :: checksum
+        integer :: i
+
+        checksum = dble(model%epoch_start_time) + dble(model%num_time_steps) + model%time_step_size
+        do i = 1, INIT_PARAM_COUNT
+            checksum = checksum + dble(i) * model%init_params(i)
+        end do
+    end function init_checksum
 
 end module test_model
