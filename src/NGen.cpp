@@ -11,6 +11,9 @@
 #include <exception>
 
 #include <span>
+#include <sstream>
+
+#include <sys/resource.h>
 
 #include "realizations/catchment/Formulation_Manager.hpp"
 #include <Formulation.hpp>
@@ -332,8 +335,56 @@ std::optional<NgenArgs> parse_ngen_args(int argc, char* argv[], int mpi_num_proc
     return args;
 }
 
+namespace {
+
+/**
+ * Report the end of a phase of initialization, for measuring what initialization costs.
+ *
+ * Writes one line, from every rank, of the form
+ *
+ *     INIT_BENCH rank=0 phase=formulations wall_s=1.5 maxrss_kb=... inblock=... oublock=... rchar=... syscr=...
+ *
+ * The wall time is that of the phase alone. The rest are totals for the process so far: the peak
+ * resident set size and block input and output counts from getrusage(), and the bytes read and
+ * count of read system calls from /proc/self/io where there is one (otherwise -1).
+ *
+ * @param mpi_rank Rank of this process.
+ * @param phase Name of the phase that ended.
+ * @param phase_start When the phase started.
+ * @return The time now, to start the next phase from.
+ */
+std::chrono::steady_clock::time_point report_init_phase(int mpi_rank, const std::string& phase,
+                                                        std::chrono::steady_clock::time_point phase_start)
+{
+    const auto now = std::chrono::steady_clock::now();
+    const std::chrono::duration<double> elapsed = now - phase_start;
+
+    struct rusage usage {};
+    getrusage(RUSAGE_SELF, &usage);
+
+    long long rchar = -1;
+    long long syscr = -1;
+    std::ifstream proc_io("/proc/self/io");
+    std::string key;
+    long long value;
+    while (proc_io >> key >> value) {
+        if (key == "rchar:") rchar = value;
+        else if (key == "syscr:") syscr = value;
+    }
+
+    std::ostringstream line;
+    line << "INIT_BENCH rank=" << mpi_rank << " phase=" << phase << " wall_s=" << elapsed.count()
+         << " maxrss_kb=" << usage.ru_maxrss << " inblock=" << usage.ru_inblock
+         << " oublock=" << usage.ru_oublock << " rchar=" << rchar << " syscr=" << syscr << "\n";
+    std::cout << line.str() << std::flush;
+    return now;
+}
+
+} // namespace
+
 int run_ngen(NgenArgs const& args, int mpi_num_procs, int mpi_rank) {
     auto time_start = std::chrono::steady_clock::now();
+    auto time_phase = time_start;
 
     bool error = !utils::FileChecker::file_is_readable(args.catchment_data_path, "Catchment data") ||
             !utils::FileChecker::file_is_readable(args.nexus_data_path, "Nexus data") ||
@@ -365,6 +416,7 @@ int run_ngen(NgenArgs const& args, int mpi_num_procs, int mpi_rank) {
     //Update the feature ids for the combined collection, using the alternative property 'id'
     //to map features to their primary id as well as the alternative property
     nexus_collection->update_ids("id");
+    time_phase = report_init_phase(mpi_rank, "hydrofabric_read", time_phase);
 
     boost::property_tree::ptree realization_config = ptree_from_json_file(args.realization_config_path);
 
@@ -378,6 +430,8 @@ int run_ngen(NgenArgs const& args, int mpi_num_procs, int mpi_rank) {
     auto simulation_time_config = realization::config::Time(*possible_simulation_time).make_params();
 
     sim_time = std::make_shared<Simulation_Time>(simulation_time_config);
+
+    time_phase = report_init_phase(mpi_rank, "config_parse", time_phase);
 
     // Join declared auxiliary attribute tables onto the catchments before the formulations read their
     // parameters, so a joined column resolves like any other divides-layer property.
@@ -398,12 +452,15 @@ int run_ngen(NgenArgs const& args, int mpi_num_procs, int mpi_rank) {
     }
     #endif
 
+    time_phase = report_init_phase(mpi_rank, "aux_attribute_join", time_phase);
+
     init_unit_system();
     std::cout<<"Initializing formulations" << std::endl;
 
     std::shared_ptr<realization::Formulation_Manager> manager =
         std::make_shared<realization::Formulation_Manager>(realization_config);
     manager->read(simulation_time_config, catchment_collection);
+    time_phase = report_init_phase(mpi_rank, "formulations", time_phase);
 
     //TODO refactor manager->read so certain configs can be queried before the entire
     //realization collection is created
@@ -631,7 +688,8 @@ int run_ngen(NgenArgs const& args, int mpi_num_procs, int mpi_rank) {
                                                        mpi_rank,
                                                        mpi_num_procs);
 
-    auto time_done_init                             = std::chrono::steady_clock::now();
+    report_init_phase(mpi_rank, "remaining_init", time_phase);
+    auto time_done_init                             = report_init_phase(mpi_rank, "init_total", time_start);
     std::chrono::duration<double> time_elapsed_init = time_done_init - time_start;
 
     simulation->run_catchments();
