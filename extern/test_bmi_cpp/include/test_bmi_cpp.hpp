@@ -17,6 +17,9 @@
 #define DEFAULT_TIME_STEP_COUNT 24
 
 #define INPUT_VAR_NAME_COUNT 2
+// Size of the bank of generic init params (config key and BMI variable name INIT_PARAM_01 .. INIT_PARAM_32)
+#define INIT_PARAM_COUNT 32
+#define INIT_PARAM_NAME_PREFIX "INIT_PARAM_"
 #define OUTPUT_VAR_NAME_COUNT 2
 
 #define BMI_TYPE_NAME_DOUBLE "double"
@@ -250,6 +253,13 @@ class TestBmiCpp : public bmi::Bmi {
         std::unique_ptr<double> model_var_1 = nullptr;
         std::unique_ptr<double> model_var_2 = nullptr;
 
+        // Bank of generic, otherwise unused init params; each can be given in the init config file or set via
+        // SetValue, so both ways of initializing can be compared.
+        double init_params[INIT_PARAM_COUNT] = {};
+        // Benchmark mode (env var TEST_BMI_INIT_BENCH is set): the model advertises no input variables and
+        // OUTPUT_VAR_2 reports init_checksum(), so what an instance was initialized with can be observed.
+        bool init_bench_mode = false;
+
         double mass_stored = 0.0;
         double mass_leaked = 0.0;
 
@@ -320,6 +330,32 @@ class TestBmiCpp : public bmi::Bmi {
          * @return 0 if successful or 1 otherwise.
          */
         void run(long dt);
+
+        /**
+         * Get the index in the init param bank for a variable or config key name.
+         *
+         * @param name The name, e.g. "INIT_PARAM_07".
+         * @return The 0-based index in the bank, or -1 if the name is not that of a member of the bank.
+         */
+        static int init_param_index(const std::string& name);
+
+        /**
+         * Get the type of one of the init config values that can be set by name.
+         *
+         * @param name The variable name.
+         * @return The type name, or an empty string if the name is not one of the settable init config values.
+         */
+        static std::string config_var_type(const std::string& name);
+
+        /**
+         * Checksum of the values the model is initialized with.
+         *
+         * The time config values plus the init param bank weighted by 1-based position, so that the same values
+         * arriving by init config file or by SetValue give the same checksum.
+         *
+         * @return The checksum.
+         */
+        double init_checksum() const;
 
 };
 

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <math.h>
@@ -56,13 +57,15 @@ std::string TestBmiCpp::GetGridType(const int grid){
 
 
 std::vector<std::string> TestBmiCpp::GetInputVarNames(){
+  if (init_bench_mode)
+    return {};
   return input_var_names;  
 }
 std::vector<std::string> TestBmiCpp::GetOutputVarNames(){
   return output_var_names;
 }
 int TestBmiCpp::GetInputItemCount(){
-  return input_var_names.size();
+  return init_bench_mode ? 0 : input_var_names.size();
 }
 int TestBmiCpp::GetOutputItemCount(){
   return output_var_names.size();
@@ -184,6 +187,23 @@ void* TestBmiCpp::GetValuePtr(std::string name){
     }
   }
 
+  if (name == "epoch_start_time") {
+    return &this->epoch_start_time;
+  }
+  if (name == "num_time_steps") {
+    return &this->num_time_steps;
+  }
+  if (name == "time_step_size") {
+    return &this->time_step_size;
+  }
+  if (name == "model_end_time") {
+    return &this->model_end_time;
+  }
+  const int init_param = init_param_index(name);
+  if (init_param >= 0) {
+    return &this->init_params[init_param];
+  }
+
   if (name == NGEN_MASS_STORED) {
     return &this->mass_stored;
   }
@@ -293,6 +313,10 @@ int TestBmiCpp::GetVarNbytes(std::string name){
   if (name == "test::serialization_32bit") {
     item_count = 1;
   }
+  // The init config values and the members of the init param bank are all scalars
+  if (!config_var_type(name).empty() || init_param_index(name) >= 0) {
+    item_count = 1;
+  }
   if(item_count == -1){
     // This is probably impossible to reach--the same conditions above failing will cause a throw
     // in GetVarItemSize --> GetVarType (called earlier) instead.
@@ -326,6 +350,14 @@ std::string TestBmiCpp::GetVarType(std::string name){
   if (name == "test::serialization_32bit") {
     return "int";
   }
+  // Then the init config values and the init param bank
+  const std::string config_type = config_var_type(name);
+  if (!config_type.empty()) {
+    return config_type;
+  }
+  if (init_param_index(name) >= 0) {
+    return BMI_TYPE_NAME_DOUBLE;
+  }
   throw std::runtime_error("GetVarType called for non-existent variable: "+name+"" SOURCE_LOC );
 }
 
@@ -354,10 +386,12 @@ std::string TestBmiCpp::GetVarUnits(std::string name){
 }
 
 void TestBmiCpp::Initialize(std::string file){
-  if (file == "")
-    throw std::runtime_error("No configuration file path provided.");
+  this->init_bench_mode = std::getenv("TEST_BMI_INIT_BENCH") != nullptr;
 
-  this->read_init_config(file);
+  // An empty path means there is no init config file: nothing is read here, the defaults stand, and the
+  // values are expected to arrive through SetValue.
+  if (file != "")
+    this->read_init_config(file);
 
   this->current_model_time = this->GetStartTime();
 
@@ -442,6 +476,46 @@ void TestBmiCpp::SetValue(std::string name, void* src){
   void *dest = this->GetValuePtr(name);
   int nbytes = this->GetVarNbytes(name);
   std::memcpy (dest, src, nbytes);
+
+  // Keep what Initialize derives from the time config values in step when they are set here instead
+  if (name == "num_time_steps" || name == "time_step_size") {
+    this->model_end_time = this->current_model_time + (this->num_time_steps * this->time_step_size);
+  }
+  else if (name == "model_end_time") {
+    this->num_time_steps = floor((this->model_end_time - this->current_model_time) / this->time_step_size);
+  }
+}
+
+int TestBmiCpp::init_param_index(const std::string& name)
+{
+  const std::string prefix = INIT_PARAM_NAME_PREFIX;
+  if (name.size() != prefix.size() + 2 || name.compare(0, prefix.size(), prefix) != 0)
+    return -1;
+  const char tens = name[prefix.size()];
+  const char ones = name[prefix.size() + 1];
+  if (tens < '0' || tens > '9' || ones < '0' || ones > '9')
+    return -1;
+  const int number = (tens - '0') * 10 + (ones - '0');
+  return (number >= 1 && number <= INIT_PARAM_COUNT) ? number - 1 : -1;
+}
+
+std::string TestBmiCpp::config_var_type(const std::string& name)
+{
+  if (name == "epoch_start_time")
+    return BMI_TYPE_NAME_LONG;
+  if (name == "num_time_steps" || name == "time_step_size")
+    return BMI_TYPE_NAME_INT;
+  if (name == "model_end_time")
+    return BMI_TYPE_NAME_DOUBLE;
+  return "";
+}
+
+double TestBmiCpp::init_checksum() const
+{
+  double checksum = (double)this->epoch_start_time + (double)this->num_time_steps + (double)this->time_step_size;
+  for (int i = 0; i < INIT_PARAM_COUNT; i++)
+    checksum += (double)(i + 1) * this->init_params[i];
+  return checksum;
 }
 
 void TestBmiCpp::Update(){
@@ -544,6 +618,11 @@ void TestBmiCpp::read_init_config(std::string config_file)
       this->time_step_size = (int)strtol(param_value.c_str(), NULL, 10);
       continue;
     }
+    const int init_param = init_param_index(param_key);
+    if (init_param >= 0) {
+      this->init_params[init_param] = strtod(param_value.c_str(), NULL);
+      continue;
+    }
     if (param_key == "use_input_array") {
       this->use_input_array = true;
     }
@@ -634,6 +713,8 @@ void TestBmiCpp::run(long dt)
         *this->output_var_4 = *this->model_var_1;
         *this->output_var_5 = *this->model_var_2 * 1.0;
     }
+    if (this->init_bench_mode)
+        *this->output_var_2 = this->init_checksum();
     this->current_model_time += (double)dt;
     this->mass_stored = *this->output_var_1 - *this->input_var_1;
     this->mass_leaked = 0;
