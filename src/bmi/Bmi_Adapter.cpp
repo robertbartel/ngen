@@ -18,8 +18,10 @@ Bmi_Adapter::Bmi_Adapter(
     // This replicates a lot of Initialize, but it's necessary to be able to do it separately to
     // support "initializing" on construction, given using Initialize requires use of virtual
     // functions
+    // An empty init config means the model takes no init config file, and gets its values through
+    // SetValue instead, so there is no file to check
     errno = 0;
-    if (!utils::FileChecker::file_is_readable(this->bmi_init_config)) {
+    if (!this->bmi_init_config.empty() && !utils::FileChecker::file_is_readable(this->bmi_init_config)) {
         init_exception_msg = "Cannot create and initialize " + this->model_name +
                              " using unreadable file '" + this->bmi_init_config +
                              "'. Error: " + std::strerror(errno);
@@ -69,7 +71,7 @@ void Bmi_Adapter::Initialize() {
     // return
     else if (model_initialized) {
         return;
-    } else if (!utils::FileChecker::file_is_readable(bmi_init_config)) {
+    } else if (!bmi_init_config.empty() && !utils::FileChecker::file_is_readable(bmi_init_config)) {
         init_exception_msg = "Cannot initialize " + model_name + " using unreadable file '" +
                              bmi_init_config + "'. Error: " + std::strerror(errno);
         ;
