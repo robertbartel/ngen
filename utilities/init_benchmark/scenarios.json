@@ -1,0 +1,39 @@
+{
+    "defaults": {
+        "seed": 20261218,
+        "param_count": 25
+    },
+    "scenarios": {
+        "single": {
+            "description": "One formulation: a C++, a Fortran and two C modules.",
+            "members": 1,
+            "member_modules": ["cpp", "fortran", "c", "c"]
+        },
+        "ensemble": {
+            "description": "Three conceptual ensemble members of four modules each, plus one Python module.",
+            "members": 3,
+            "member_modules": ["cpp", "fortran", "c", "c"],
+            "extra_modules": ["python"]
+        },
+        "all_c": {
+            "description": "As many module instances as 'ensemble', all C.",
+            "members": 13,
+            "member_modules": ["c"]
+        },
+        "all_cpp": {
+            "description": "As many module instances as 'ensemble', all C++.",
+            "members": 13,
+            "member_modules": ["cpp"]
+        },
+        "all_fortran": {
+            "description": "As many module instances as 'ensemble', all Fortran.",
+            "members": 13,
+            "member_modules": ["fortran"]
+        },
+        "all_python": {
+            "description": "As many module instances as 'ensemble', all Python.",
+            "members": 13,
+            "member_modules": ["python"]
+        }
+    }
+}
