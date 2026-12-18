@@ -8,6 +8,9 @@
 #define FALSE 0
 #define DEBUG 1
 
+// Size of the bank of generic init params (config key and BMI variable name INIT_PARAM_01 .. INIT_PARAM_32)
+#define INIT_PARAM_COUNT 32
+
 struct test_bmi_c_model {
     // ***********************************************************
     // ***************** Non-dynamic allocations *****************
@@ -32,6 +35,13 @@ struct test_bmi_c_model {
     int param_var_1;
     double param_var_2;
     double* param_var_3;
+
+    // Bank of generic, otherwise unused init params; each can be given in the init config file or set via
+    // SetValue, so both ways of initializing can be compared.
+    double init_params[INIT_PARAM_COUNT];
+    // Benchmark mode (env var TEST_BMI_INIT_BENCH is set): the model advertises no input variables and
+    // OUTPUT_VAR_2 reports init_checksum(), so what an instance was initialized with can be observed.
+    int init_bench_mode;
 
     double mass_stored; // Mass balance variable, for testing purposes
     double mass_leaked; //Mass balance variable, for testing purposes
@@ -72,5 +82,16 @@ typedef struct test_bmi_c_model test_bmi_c_model;
  * @return 0 if successful or 1 otherwise.
  */
 extern int run(test_bmi_c_model* model, long dt);
+
+/**
+ * Checksum of the values the model is initialized with.
+ *
+ * The time config values plus the init param bank weighted by 1-based position, so that the same values
+ * arriving by init config file or by SetValue give the same checksum.
+ *
+ * @param model The model struct instance.
+ * @return The checksum.
+ */
+extern double init_checksum(const test_bmi_c_model* model);
 
 #endif //TEST_BMI_C_H

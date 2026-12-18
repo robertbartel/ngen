@@ -36,6 +36,46 @@ static const int param_var_item_count[PARAM_VAR_NAME_COUNT] = { 1, 1, 2 };
 static const char *param_var_grids[PARAM_VAR_NAME_COUNT] = { 0, 0, 0 };
 static const char *param_var_locations[PARAM_VAR_NAME_COUNT] = { "node", "node", "node" };
 
+// Init config values, settable by name as well as readable from the init config file. The members of the bank
+// of generic init params (INIT_PARAM_01 .. ) are handled by init_param_index() rather than listed here.
+#define CONFIG_VAR_NAME_COUNT 4
+static const char *config_var_names[CONFIG_VAR_NAME_COUNT] = { "epoch_start_time", "num_time_steps", "time_step_size", "model_end_time" };
+static const char *config_var_types[CONFIG_VAR_NAME_COUNT] = { "long", "int", "int", "double" };
+#define INIT_PARAM_NAME_PREFIX "INIT_PARAM_"
+
+/**
+ * Get the index in the init param bank for a variable or config key name.
+ *
+ * @param name The name, e.g. "INIT_PARAM_07".
+ * @return The 0-based index in the bank, or -1 if the name is not that of a member of the bank.
+ */
+static int init_param_index(const char *name)
+{
+    const size_t prefix_length = strlen(INIT_PARAM_NAME_PREFIX);
+    if (strncmp(name, INIT_PARAM_NAME_PREFIX, prefix_length) != 0)
+        return -1;
+    const char *digits = name + prefix_length;
+    if (strlen(digits) != 2 || digits[0] < '0' || digits[0] > '9' || digits[1] < '0' || digits[1] > '9')
+        return -1;
+    int number = (digits[0] - '0') * 10 + (digits[1] - '0');
+    return (number >= 1 && number <= INIT_PARAM_COUNT) ? number - 1 : -1;
+}
+
+/**
+ * Get the index in config_var_names for a name.
+ *
+ * @param name The variable name.
+ * @return The index, or -1 if the name is not one of the settable init config values.
+ */
+static int config_var_index(const char *name)
+{
+    for (int i = 0; i < CONFIG_VAR_NAME_COUNT; i++) {
+        if (strcmp(name, config_var_names[i]) == 0)
+            return i;
+    }
+    return -1;
+}
+
 static const char *mass_balance_var_names[MASS_BALANCE_VAR_NAME_COUNT] = { NGEN_MASS_IN, NGEN_MASS_OUT, NGEN_MASS_STORED, NGEN_MASS_LEAKED};
 static const char *mass_balance_var_types[MASS_BALANCE_VAR_NAME_COUNT] = { "double", "double", "double", "double"};
 static const char *mass_balance_var_units[MASS_BALANCE_VAR_NAME_COUNT] = { "m", "m", "m", "m" };
@@ -309,6 +349,8 @@ static int Get_grid_z(Bmi *self, int grid, double *z)
 
 static int Get_input_var_names (Bmi *self, char ** names)
 {
+    if (((test_bmi_c_model *) self->data)->init_bench_mode)
+        return BMI_SUCCESS;
     for (size_t i = 0; i < INPUT_VAR_NAME_COUNT; i++)
         snprintf(names[i], BMI_MAX_VAR_NAME, "%s", input_var_names[i]);
     return BMI_SUCCESS;
@@ -317,7 +359,7 @@ static int Get_input_var_names (Bmi *self, char ** names)
 
 static int Get_input_item_count (Bmi *self, int * count)
 {
-    *count = INPUT_VAR_NAME_COUNT;
+    *count = ((test_bmi_c_model *) self->data)->init_bench_mode ? 0 : INPUT_VAR_NAME_COUNT;
     return BMI_SUCCESS;
 }
 
@@ -499,6 +541,28 @@ static int Get_value_ptr (Bmi *self, const char *name, void **dest)
 
     if (strcmp (name, "PARAM_VAR_3") == 0) {
         *dest = ((test_bmi_c_model *)(self->data))->param_var_3;
+        return BMI_SUCCESS;
+    }
+
+    if (strcmp (name, "epoch_start_time") == 0) {
+        *dest = &((test_bmi_c_model *)(self->data))->epoch_start_time;
+        return BMI_SUCCESS;
+    }
+    if (strcmp (name, "num_time_steps") == 0) {
+        *dest = &((test_bmi_c_model *)(self->data))->num_time_steps;
+        return BMI_SUCCESS;
+    }
+    if (strcmp (name, "time_step_size") == 0) {
+        *dest = &((test_bmi_c_model *)(self->data))->time_step_size;
+        return BMI_SUCCESS;
+    }
+    if (strcmp (name, "model_end_time") == 0) {
+        *dest = &((test_bmi_c_model *)(self->data))->model_end_time;
+        return BMI_SUCCESS;
+    }
+    int init_param = init_param_index(name);
+    if (init_param >= 0) {
+        *dest = &((test_bmi_c_model *)(self->data))->init_params[init_param];
         return BMI_SUCCESS;
     }
 
@@ -687,6 +751,12 @@ static int Get_var_nbytes (Bmi *self, const char *name, int * nbytes)
         }
     }
 
+    // The init config values and the members of the init param bank are all scalars
+    if (config_var_index(name) >= 0 || init_param_index(name) >= 0) {
+        *nbytes = item_size;
+        return BMI_SUCCESS;
+    }
+
     if (strcmp(name, NGEN_SERIALIZATION_STATE) == 0) {
         // Special case: serialization_state has variable size — report the current buffer size (bytes) directly.
         *nbytes = ((test_bmi_c_model *) self->data)->serialized_size;
@@ -743,6 +813,16 @@ static int Get_var_type (Bmi *self, const char *name, char * type)
             snprintf(type, BMI_MAX_TYPE_NAME, "%s", serialization_var_types[i]);
             return BMI_SUCCESS;
         }
+    }
+    // Then the init config values and the init param bank
+    int config_var = config_var_index(name);
+    if (config_var >= 0) {
+        snprintf(type, BMI_MAX_TYPE_NAME, "%s", config_var_types[config_var]);
+        return BMI_SUCCESS;
+    }
+    if (init_param_index(name) >= 0) {
+        snprintf(type, BMI_MAX_TYPE_NAME, "%s", "double");
+        return BMI_SUCCESS;
     }
     if (strcmp(name, "test::serialization_32bit") == 0 ||
         strcmp(name, "test::restore_clock") == 0) {
@@ -811,7 +891,11 @@ static int Initialize (Bmi *self, const char *file)
     model->mass_stored = 0.0;
     model->mass_leaked = 0.0;
 
-    if (read_init_config(file, model) == BMI_FAILURE)
+    model->init_bench_mode = getenv("TEST_BMI_INIT_BENCH") != NULL;
+
+    // An empty path means there is no init config file: nothing is read here, the defaults stand, and the
+    // values are expected to arrive through SetValue.
+    if (file[0] != '\0' && read_init_config(file, model) == BMI_FAILURE)
         return BMI_FAILURE;
 
     self->get_start_time(self, &(model->current_model_time));
@@ -832,10 +916,11 @@ static int Initialize (Bmi *self, const char *file)
         model->num_time_steps = (int)((model->model_end_time - model->current_model_time) / model->time_step_size);
     }
 
-    model->input_var_1 = malloc(sizeof(double));
-    model->input_var_2 = malloc(sizeof(double));
-    model->output_var_1 = malloc(sizeof(double));
-    model->output_var_2 = malloc(sizeof(double));
+    // Zeroed, so that there is something defined to read when no inputs are advertised and so none are set
+    model->input_var_1 = calloc(1, sizeof(double));
+    model->input_var_2 = calloc(1, sizeof(double));
+    model->output_var_1 = calloc(1, sizeof(double));
+    model->output_var_2 = calloc(1, sizeof(double));
 
     model->param_var_1 = 0;
     model->param_var_2 = 0.0;
@@ -971,6 +1056,15 @@ static int Set_value (Bmi *self, const char *name, void *array) {
 
     memcpy (dest, array, nbytes);
 
+    // Keep what Initialize derives from the time config values in step when they are set here instead
+    test_bmi_c_model* model = (test_bmi_c_model*)self->data;
+    if (strcmp(name, "num_time_steps") == 0 || strcmp(name, "time_step_size") == 0) {
+        model->model_end_time = model->current_model_time + (model->num_time_steps * model->time_step_size);
+    }
+    else if (strcmp(name, "model_end_time") == 0) {
+        model->num_time_steps = (int)((model->model_end_time - model->current_model_time) / model->time_step_size);
+    }
+
     return BMI_SUCCESS;
 }
 
@@ -1019,6 +1113,10 @@ test_bmi_c_model *new_bmi_model(void)
     data->current_model_time = 0;
     data->model_end_time = 0;
     data->epoch_start_time = 0;
+
+    for (int i = 0; i < INIT_PARAM_COUNT; i++)
+        data->init_params[i] = 0.0;
+    data->init_bench_mode = FALSE;
 
     data->input_var_1 = NULL;
     data->input_var_2 = NULL;
@@ -1149,6 +1247,11 @@ int read_init_config(const char* config_file, test_bmi_c_model* model)
         }
         if (strcmp(param_key, "model_end_time") == 0) {
             model->time_step_size = (int)strtol(param_value, NULL, 10);
+            continue;
+        }
+        int init_param = init_param_index(param_key);
+        if (init_param >= 0) {
+            model->init_params[init_param] = strtod(param_value, NULL);
             continue;
         }
     }
