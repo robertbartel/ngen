@@ -22,7 +22,8 @@ Subcommands
 preflight   Report what a machine has that bears on the measurement, before anything is run on it.
 subset      Cut a self-consistent hydrofabric GeoPackage for one or more VPUs out of a larger one.
 generate    Write everything a scenario needs: init config files, the auxiliary GeoPackage and the
-            realization configs of both variants.
+            realization configs of both variants. Optionally also realization templates for runs
+            made with the ensemble orchestrator.
 run         Run ngen on a generated scenario, repeatedly, and record the timings.
 check       Compare the checksums both variants reported with each other and with what was generated.
 summarize   Tabulate the timings that ``run`` recorded.
@@ -54,6 +55,18 @@ INIT_PARAM_COUNT = 32
 
 #: The variants of a scenario, i.e. the two ways of initializing.
 VARIANTS = ("file", "params")
+
+#: Where a run made with the ensemble orchestrator reads a variant's inputs from: ``shared`` is where
+#: they were generated or moved to, ``local`` is the copy the orchestrator stages on every node.
+ORCHESTRATOR_PLACEMENTS = ("shared", "local")
+
+#: The directory of the realization templates and config fragment for the ensemble orchestrator, in
+#: a scenario's directory.
+ORCHESTRATOR_DIR = "orchestrator"
+
+#: Where the orchestrator's staged copy of the init config files is, relative to the directory an
+#: ngen job runs in: its ``local_configs`` link, then the archive directory of its base config path.
+ORCHESTRATOR_LOCAL_CONFIGS = "local_configs/base"
 
 #: Environment variable that puts the test modules in benchmark mode.
 BENCH_ENV_VAR = "TEST_BMI_INIT_BENCH"
@@ -917,6 +930,82 @@ def build_realization(scenario, scenario_dir, variant, layout, build_dir, source
     return realization
 
 
+def build_orchestrator_template(scenario, scenario_dir, variant, placement, layout, build_dir, source_dir):
+    """
+    The realization template of one variant of a scenario, for a run made with the ensemble orchestrator.
+
+    It is the realization config that :func:`build_realization` gives, with the orchestrator's template
+    variables where the orchestrator decides the value: the library directory (``${NGEN_LIB_PATH}``, to
+    be the build's ``test-libs`` directory), the simulation times and the output root.
+
+    Parameters
+    ----------
+    scenario : dict
+        The scenario.
+    scenario_dir : Path
+        The scenario's directory, where the init config files and auxiliary GeoPackage are when run.
+    variant : str
+        ``file`` or ``params``.
+    placement : str
+        ``shared`` for the inputs to be read from the scenario's directory. ``local`` for them to be
+        read from the copy the orchestrator stages on every node: the init config files from its
+        ``local_configs`` link, which needs ``ngen.bmi_config_paths.stage_local`` and an archive of
+        the ``configs`` directory as ``base``; the auxiliary tables from wherever the orchestrator
+        puts the GeoPackage, for which the template leaves the tables to be declared in the
+        orchestrator's config (see :func:`orchestrator_aux_fragment`).
+    layout : str
+        The layout of the auxiliary GeoPackage, as for :func:`write_aux_geopackage`.
+    build_dir : Path
+        The ngen build directory.
+    source_dir : Path
+        The ngen source directory, where the Python test module is.
+
+    Returns
+    -------
+    dict
+        The template, which is valid JSON with ``${...}`` variables inside string values.
+    """
+    template = build_realization(scenario, scenario_dir, variant, layout, build_dir, source_dir, False)
+    modules = template["global"]["formulations"][0]["params"]["modules"]
+    for (instance, language), module in zip(scenario["instances"], modules):
+        spec = LANGUAGES[language]
+        params = module["params"]
+        if spec["library"] is not None:
+            library = Path(spec["library"].format(suffix=SHARED_LIB_SUFFIX))
+            params["library_file"] = "${NGEN_LIB_PATH}/" + "/".join(library.parts[1:])
+        if variant == "file" and placement == "local":
+            params["init_config"] = (
+                f"{ORCHESTRATOR_LOCAL_CONFIGS}/{instance}/" + "{{id}}." + spec["config_extension"])
+    if variant == "params" and placement == "local":
+        del template["auxiliary_hydrofabric_attributes"]
+    template["time"]["start_time"] = "${START_TIME}"
+    template["time"]["end_time"] = "${END_TIME}"
+    template["output"]["root"] = "${OUTPUT_ROOT}/"
+    return template
+
+
+def orchestrator_aux_fragment(scenario, scenario_dir, layout, build_dir, source_dir):
+    """
+    The ``auxiliary_attributes`` block an orchestrator config's member needs for ``params`` with the
+    auxiliary GeoPackage staged on every node, as YAML text.
+
+    The orchestrator stages a GeoPackage only if its own config declares it, so the ``params`` template
+    for ``local`` placement has no ``auxiliary_hydrofabric_attributes`` and this goes under the member
+    instead. The aliases are the ones the template's ``model_params`` refer to.
+    """
+    realization = build_realization(scenario, scenario_dir, "params", layout, build_dir, source_dir, False)
+    lines = ["auxiliary_attributes:"]
+    for entry in realization["auxiliary_hydrofabric_attributes"]:
+        lines += [
+            f"  {entry['alias']}:",
+            f"    table: {json.dumps(entry['table'])}",
+            f"    file: {json.dumps(entry['file'])}",
+            f"    key_column: {json.dumps(entry['key_column'])}",
+            f"    required: {'true' if entry['required'] else 'false'}",
+        ]
+    return "\n".join(lines) + "\n"
+
+
 def git_revision(directory):
     """The git commit of a directory's checkout, or None if there is none to be had."""
     try:
@@ -934,6 +1023,9 @@ def cmd_generate(args):
     source_dir = Path(args.source_dir).resolve()
     hydrofabric = Path(args.hydrofabric).resolve()
     scenario_dir.mkdir(parents=True, exist_ok=True)
+    # Where the scenario's directory is when it is run, which is what the realization configs name.
+    # Not resolved: on a cluster the path people use for a filesystem is often a link.
+    run_dir = Path(os.path.abspath(args.deploy_dir)) / scenario["name"] if args.deploy_dir else scenario_dir
 
     started = time.time()
     catchment_ids = read_catchment_ids(hydrofabric, args.limit)
@@ -967,9 +1059,27 @@ def cmd_generate(args):
     for variant in args.variants:
         for check in (False, True):
             name = f"realization_{variant}{'_check' if check else ''}.json"
-            realization = build_realization(scenario, scenario_dir, variant, args.aux_layout, build_dir,
+            realization = build_realization(scenario, run_dir, variant, args.aux_layout, build_dir,
                                             source_dir, check)
             (scenario_dir / name).write_text(json.dumps(realization, indent=2) + "\n")
+
+    orchestrator_files = []
+    if args.orchestrator_templates:
+        orchestrator_dir = scenario_dir / ORCHESTRATOR_DIR
+        orchestrator_dir.mkdir(exist_ok=True)
+        for variant in args.variants:
+            for placement in ORCHESTRATOR_PLACEMENTS:
+                name = f"template_{variant}_{placement}.json"
+                template = build_orchestrator_template(scenario, run_dir, variant, placement, args.aux_layout,
+                                                       build_dir, source_dir)
+                (orchestrator_dir / name).write_text(json.dumps(template, indent=2) + "\n")
+                orchestrator_files.append(name)
+        if "params" in args.variants:
+            name = "aux_attributes.yaml"
+            (orchestrator_dir / name).write_text(
+                orchestrator_aux_fragment(scenario, run_dir, args.aux_layout, build_dir, source_dir))
+            orchestrator_files.append(name)
+        print(f"  wrote {len(orchestrator_files)} files for the ensemble orchestrator in {orchestrator_dir}")
 
     record = {
         "scenario": scenario["name"],
@@ -984,6 +1094,8 @@ def cmd_generate(args):
         "init_config_files": files_written,
         "init_config_seconds": round(config_seconds, 1),
         "aux_geopackage_seconds": round(aux_seconds, 1),
+        "run_dir": str(run_dir),
+        "orchestrator_files": orchestrator_files,
         "build_dir": str(build_dir),
         "source_dir": str(source_dir),
         "source_revision": git_revision(source_dir),
@@ -1331,8 +1443,13 @@ def cmd_phases(args):
     print("|---|---|" + "---|" * (len(phases) + 3))
     for name in args.stdout_files:
         path = Path(name).resolve()
-        # A scenario's runs are in its runs directory, so name the scenario too
-        label = f"{path.parent.parent.name}/{path.stem}" if path.parent.name == "runs" else path.stem
+        # A scenario's runs are in its runs directory, so name the scenario too. Anything else is taken
+        # to be a job log in <run>/<member>/, as the ensemble orchestrator leaves them, where the file's
+        # own name holds only the job id.
+        if path.parent.name == "runs":
+            label = f"{path.parent.parent.name}/{path.stem}"
+        else:
+            label = f"{path.parent.parent.name}/{path.parent.name}/{path.stem}"
         reports = parse_bench_lines(path.read_text(errors="replace"))
         final = [report for report in reports if report["phase"] == "init_total"]
         if not final:
@@ -1387,6 +1504,13 @@ def main():
                           help="directory to write the auxiliary GeoPackage in before copying it into place, "
                                "for when the output filesystem does not support the locking SQLite needs")
     generate.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
+    generate.add_argument("--deploy-dir",
+                          help="the directory the scenario's directory will be in when it is run, if it is "
+                               "generated under --out and then moved; the realization configs name paths "
+                               "under it (default: --out)")
+    generate.add_argument("--orchestrator-templates", action="store_true",
+                          help="also write realization templates, and the auxiliary_attributes block of a "
+                               "config, for runs made with the ensemble orchestrator")
     generate.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
                           help="processes to write init config files with")
     generate.set_defaults(function=cmd_generate)

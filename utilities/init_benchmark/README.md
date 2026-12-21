@@ -21,7 +21,7 @@ this measurement and is not meant to be merged.
 | `init_bench.py` | All the tooling, as subcommands: `preflight`, `subset`, `generate`, `run`, `check`, `summarize`, `phases`. Standard library only, Python 3.8 or later. |
 | `scenarios.json` | The scenarios: which module instances each catchment's formulation has. |
 | `run_all.sh` | Generates, checks and times scenarios, serially and under MPI, by calling `init_bench.py`. |
-| `slurm/` | For a cluster: a settings file, one small batch script per step, and `submit.sh`, which submits them as a chain. See "On a Slurm cluster". |
+| `slurm/` | For a cluster: a settings file, one small batch script per step, and `submit.sh`, which submits them as a chain. See "On a Slurm cluster". Also `generate_orchestrator.sbatch`, for runs made with the ensemble orchestrator; see "With the ensemble orchestrator". |
 | `README.md` | This record. |
 
 ## What the branch changes in ngen
@@ -389,6 +389,49 @@ exported and run the script with `bash`:
 SETTINGS=/path/to/settings.sh SCENARIO=ensemble VARIANT=file REPETITION=1 \
     bash utilities/init_benchmark/slurm/run.sbatch
 ```
+
+## With the ensemble orchestrator
+
+On a system where ngen is normally run through the ensemble orchestrator, the timed runs can be made
+with it instead of with `slurm/run.sbatch`, so that they go through the same job script, node-local
+staging and resource requests as production runs. `generate` and `phases` are still used; `subset`,
+`partition.sbatch`, `check.sbatch`, `run.sbatch` and `submit.sh` are not. The orchestrator's configs
+for a set of such runs are kept with the orchestrator, not here.
+
+The orchestrator can read a run's inputs from shared storage or stage them on every node first, so
+each variant has two placements, and `generate --orchestrator-templates` writes a realization
+template for each of the four in the scenario's `orchestrator/` directory:
+
+| Template | Variant | Where the values are read from | What the orchestrator's config needs |
+|---|---|---|---|
+| `template_file_shared.json` | `file` | The init config files where they are. | Nothing more. |
+| `template_file_local.json` | `file` | The copy untarred on each node (`local_configs/base/<instance>/{{id}}.<ext>`, relative to the job's directory). | `ngen.bmi_config_paths` with `stage_local: true`, `base` the scenario's `configs` directory, and `tarball` an archive of it. |
+| `template_params_shared.json` | `params` | The auxiliary GeoPackage where it is; the template declares the tables. | Nothing more. |
+| `template_params_local.json` | `params` | The copy of the auxiliary GeoPackage on each node. The template declares no tables. | The contents of `orchestrator/aux_attributes.yaml` under each member, since the orchestrator only stages a GeoPackage its own config declares. |
+
+The templates use the orchestrator's variables for what it decides: `${NGEN_LIB_PATH}` (set
+`ngen.lib_path` to the build's `test-libs` directory), `${START_TIME}`, `${END_TIME}` and
+`${OUTPUT_ROOT}`. They keep `NullForcingProvider` and the `output` block that turns catchment and
+nexus output off. The test modules are not among the models the orchestrator knows, so the init
+config paths and the `model_params` are written out in the templates and not left to its config.
+
+`slurm/generate_orchestrator.sbatch` generates a scenario for this in one job: on the node's local
+`/tmp`, where millions of small files are quick to write and to archive, then an archive of the init
+config files (in the layout the orchestrator's `build-bmi-tarball` gives) and a copy of everything on
+shared storage. `generate --deploy-dir` is what makes the realization configs and templates name the
+paths the files are copied to and not the ones they were written at.
+
+Benchmark mode has to reach ngen: the orchestrator submits with `--export=ALL`, so
+`export TEST_BMI_INIT_BENCH=1` in the shell the orchestrator is run from. A job's standard output
+is `<run>/<member>/stdout-<job id>.log`, which `phases` reads:
+
+```bash
+python3 utilities/init_benchmark/init_bench.py phases /path/to/runs/<run>/*/stdout-*.log
+```
+
+The orchestrator's job copies the hydrofabric to each node before ngen starts, in every variant, and
+does its staging before ngen starts too, so neither is in the phase times; compare the job's elapsed
+time with ngen's own to see what staging costs.
 
 ## Runs
 
