@@ -18,7 +18,7 @@ this measurement and is not meant to be merged.
 
 | File | What it is |
 |---|---|
-| `init_bench.py` | All the tooling, as subcommands: `subset`, `generate`, `run`, `check`, `summarize`. Standard library only. |
+| `init_bench.py` | All the tooling, as subcommands: `preflight`, `subset`, `generate`, `run`, `check`, `summarize`. Standard library only, Python 3.8 or later. |
 | `scenarios.json` | The scenarios: which module instances each catchment's formulation has. |
 | `run_all.sh` | Generates, checks and times scenarios, serially and under MPI, by calling `init_bench.py`. |
 | `run_all.sbatch` | Template for running `run_all.sh` under Slurm. |
@@ -112,8 +112,11 @@ These were settled before any code was written.
 - **What is kept out of the measurement.** No forcing (`NullForcingProvider`; the modules advertise
   no inputs), no catchment or nexus output files, no routing. The simulation is two time steps.
 - **Measures.** Wall time of init with the phase breakdown, peak memory, and read counts.
-- **Cold and warm.** Each configuration is run with the page cache dropped first (`cold`) and as
-  earlier runs left it (`warm`), where dropping it is possible.
+- **Cold and warm.** Each configuration is run with the page cache as earlier runs left it (`warm`)
+  and, where it can be arranged, with it dropped before every run (`cold`). Dropping it needs root.
+  The tooling never uses `sudo`: for a cold run it stops and asks at the terminal for the cache to
+  be dropped by hand, and checks that it shrank. (`--drop-caches direct` does it without asking, for
+  when the tool itself is run as root.)
 - **Serial and MPI.** Both; the rank count is a parameter.
 
 ## Things found along the way that affect the measurement
@@ -135,13 +138,44 @@ These were settled before any code was written.
   scenarios are ordered to end with a C module. `all_cpp`, `all_fortran` and `all_python` cannot be,
   and write a warning per catchment and time step to standard error during the simulation (not
   during init).
+- **The C test module leaked a file descriptor per instance.** Its config reader never closed the
+  file, so a run with more C module instances than the open file limit (4,096 where this was
+  found) failed part way through creating formulations with "Too many open files". Fixed on this
+  branch in its own commit; master has the leak.
+- **Memory.** Every module instance of every catchment is its own object with its own adapter and
+  variable bookkeeping, and under MPI every rank also reads the whole nexus layer. Peak memory is
+  what limits the scale a machine can run; `summarize` reports it so that a small run can be
+  extrapolated before a large one is tried.
 - **`model_end_time` in the C and C++ config readers** is assigned to the time step size (an
   existing slip in the test modules). The generated configs do not use it.
 
 ## Procedure
 
-Everything below is run from the ngen source directory. `$WORK` is a directory on the filesystem
-being measured; the init config files are written there.
+Everything below is run from the ngen source directory, in a shell with whatever environment ngen
+is built and run in (compiler and MPI modules, Python virtual environment). These are used
+throughout:
+
+```bash
+T=utilities/init_benchmark/init_bench.py
+WORK=/path/on/the/filesystem/to/measure     # init config files are written and read here
+SERIAL_BUILD=/path/to/build-serial          # ngen build directories; anywhere
+MPI_BUILD=/path/to/build-mpi
+SOURCE_HF=/path/to/superconus_ngen_conus_subset.gpkg
+export SERIAL_BUILD MPI_BUILD               # run_all.sh reads these
+```
+
+### 0. Preflight
+
+```bash
+python3 $T preflight --work $WORK --hydrofabric $SOURCE_HF
+```
+
+Reports the machine's cores and memory, open file limit, tool versions, the filesystem `$WORK` is on
+with its free space and inodes, a quick small-file timing on it, and what the hydrofabric holds
+(including whether `divides.flowpath_toid` agrees with the flowpaths layer and how many files each
+scenario would need for all of it). It is also written to `$WORK/preflight.json`, as part of the
+record. It changes nothing else. Run it again with `--build-dir $SERIAL_BUILD $MPI_BUILD` after
+building to confirm the builds have what is needed.
 
 ### 1. Build
 
@@ -155,11 +189,11 @@ TARGETS="ngen partitionGenerator testbmicmodel testbmicppmodel testbmifortranmod
 
 git submodule update --init extern/pybind11 extern/bmi-cxx test/googletest extern/netcdf-cxx4/netcdf-cxx4
 
-cmake -S . -B /tmp/ipb-serial $FLAGS -DNGEN_WITH_MPI=OFF
-cmake --build /tmp/ipb-serial --target $TARGETS -- -j 8
+cmake -S . -B $SERIAL_BUILD $FLAGS -DNGEN_WITH_MPI=OFF
+cmake --build $SERIAL_BUILD --target $TARGETS -- -j 8
 
-cmake -S . -B /tmp/ipb-mpi $FLAGS -DNGEN_WITH_MPI=ON
-cmake --build /tmp/ipb-mpi --target $TARGETS -- -j 8
+cmake -S . -B $MPI_BUILD $FLAGS -DNGEN_WITH_MPI=ON
+cmake --build $MPI_BUILD --target $TARGETS -- -j 8
 ```
 
 The Python test module needs `numpy`, `pandas`, `pyyaml` and `bmipy` in the Python that ngen is built
@@ -169,8 +203,8 @@ against. If CMake picks a Python without NumPy, name the right one with
 To confirm the module changes, build and run the BMI test suites from the build directory:
 
 ```bash
-cmake --build /tmp/ipb-serial --target test_bmi_c test_bmi_cpp test_bmi_fortran test_bmi_python test_bmi_multi -- -j 8
-cd /tmp/ipb-serial && for t in test_bmi_c test_bmi_cpp test_bmi_fortran test_bmi_python test_bmi_multi; do ./test/$t; done
+cmake --build $SERIAL_BUILD --target test_bmi_c test_bmi_cpp test_bmi_fortran test_bmi_python test_bmi_multi -- -j 8
+(cd $SERIAL_BUILD && for t in test_bmi_c test_bmi_cpp test_bmi_fortran test_bmi_python test_bmi_multi; do ./test/$t; done)
 ```
 
 ### 2. Prepare the hydrofabric
@@ -179,9 +213,8 @@ Cut the divides and nexus layers of the VPUs wanted out of the full hydrofabric,
 divide-to-nexus linkage. `--vpu all` does the same for every VPU.
 
 ```bash
-python3 utilities/init_benchmark/init_bench.py subset \
-    --source /path/to/superconus_ngen_conus_subset.gpkg \
-    --out $WORK/hydrofabric/superconus_vpu10U.gpkg --vpu 10U
+HF=$WORK/hydrofabric/superconus_vpu10U.gpkg
+python3 $T subset --source $SOURCE_HF --out $HF --vpu 10U
 ```
 
 A report of what was kept is written next to the output, as `<out>.json`.
@@ -189,12 +222,13 @@ A report of what was kept is written next to the output, as `<out>.json`.
 ### 3. Run a scenario end to end
 
 ```bash
-utilities/init_benchmark/run_all.sh $WORK/hydrofabric/superconus_vpu10U.gpkg $WORK single ensemble
+RANKS="1 8 16" utilities/init_benchmark/run_all.sh $HF $WORK single ensemble 2>&1 | tee $WORK/run_all.log
 ```
 
 For each scenario this does steps 3a to 3d below, then 3e over all of them. Settings come from the
 environment (`SERIAL_BUILD`, `MPI_BUILD`, `RANKS`, `LAUNCHER`, `REPETITIONS`, `CACHE`,
-`CHECK_LIMIT`, `JOBS`); see the top of the script. Under Slurm, edit and submit `run_all.sbatch`.
+`DROP_CACHES`, `CHECK_LIMIT`, `JOBS`, `REUSE`); see the top of the script. By default the runs are
+warm only, so it can be left unattended. Under Slurm, edit and submit `run_all.sbatch`.
 
 The steps can also be run one at a time:
 
@@ -203,8 +237,7 @@ hydrofabric, runs each once with the checksums written as catchment output, and 
 each other and with what was generated.
 
 ```bash
-T=utilities/init_benchmark/init_bench.py
-python3 $T generate --scenario ensemble --hydrofabric $HF --out $WORK/check --build-dir /tmp/ipb-serial --limit 300
+python3 $T generate --scenario ensemble --hydrofabric $HF --out $WORK/check --build-dir $SERIAL_BUILD --limit 300
 python3 $T run $WORK/check/ensemble --check --repetitions 1 --cache warm
 python3 $T check $WORK/check/ensemble
 ```
@@ -221,19 +254,19 @@ python3 $T check $WORK/check/ensemble
 | `generation.json` | What was generated, from what, by which command and revision. |
 
 ```bash
-python3 $T generate --scenario ensemble --hydrofabric $HF --out $WORK/bench --build-dir /tmp/ipb-serial
+python3 $T generate --scenario ensemble --hydrofabric $HF --out $WORK/bench --build-dir $SERIAL_BUILD
 ```
 
-**3c. Timed serial runs.** Each variant, cold then warm, three times each.
+**3c. Timed serial runs.** Each variant three times, warm.
 
 ```bash
-python3 $T run $WORK/bench/ensemble --repetitions 3 --cache cold warm
+python3 $T run $WORK/bench/ensemble --repetitions 3
 ```
 
 **3d. Timed MPI runs.** The partition config is made with ngen's `partitionGenerator` if not given.
 
 ```bash
-python3 $T run $WORK/bench/ensemble --build-dir /tmp/ipb-mpi --ranks 8 --repetitions 3 --cache cold warm
+python3 $T run $WORK/bench/ensemble --build-dir $MPI_BUILD --ranks 8 --repetitions 3
 ```
 
 Every run leaves `runs/<label>.stdout`, `.stderr` and `.json` in the scenario's directory. The JSON
@@ -245,16 +278,36 @@ has the exact command, host, revision, return code and every rank's phase report
 python3 $T summarize $WORK/bench/single $WORK/bench/ensemble --csv $WORK/bench/timings.csv
 ```
 
-Prints a Markdown table with one row per scenario, rank count, cache state and variant, and writes
-every phase report of every run and rank to the CSV. In the table, a phase's time is the slowest
-rank's, and the figure for a configuration is the median of its runs.
+Prints a Markdown table with one row per scenario, catchment count, rank count, cache state and
+variant, and writes every phase report of every run and rank to the CSV. In the table, a phase's
+time is the slowest rank's, and the figure for a configuration is the median of its runs. Runs
+accumulate in a scenario's `runs/` directory, so the table covers everything run so far.
+
+**3f. Cold runs.** Done at a terminal, since each one waits for the page cache to be dropped by hand.
+Before every cold run the tool prints the command to run in another terminal,
+
+```bash
+sync; echo 3 | sudo tee /proc/sys/vm/drop_caches
+```
+
+waits for Enter, and checks that the cache shrank. Typing `skip` leaves out the rest of that
+variant's cold runs.
+
+```bash
+python3 $T run $WORK/bench/ensemble --cache cold --repetitions 2
+python3 $T run $WORK/bench/ensemble --cache cold --repetitions 2 --build-dir $MPI_BUILD --ranks 8
+```
 
 ### Notes on running elsewhere
 
-- **Cold runs need root** (or passwordless `sudo`) to drop the page cache. Where that is not
-  possible `run` says so and skips them. On a parallel filesystem the client's cache is not the only
-  one in play anyway; generating in one job and running in a later one, on another node, is a closer
-  approximation of cold.
+- **Cold runs need someone with root** to drop the page cache by hand (step 3f). Where nobody can,
+  leave them out. On a parallel filesystem the client's cache is not the only one in play anyway;
+  generating in one job and running in a later one, on another node, is a closer approximation of
+  cold (`REUSE=1` keeps the generated inputs).
+- **Check the open file limit** (`ulimit -n`; `preflight` reports it). With the C module's leak fixed
+  nothing here holds files open, but a real formulation's modules might.
+- **Memory decides the scale.** Run a VPU first and extrapolate from the `maxrss_mb` column before
+  generating for the whole hydrofabric.
 - **The realization configs hold absolute paths** to the init config files, the auxiliary
   GeoPackage, the test module libraries and the Python test module, so they are regenerated per
   machine, not copied.
@@ -265,11 +318,66 @@ rank's, and the figure for a configuration is the median of its runs.
   whole superconus hydrofabric (about 540,000 catchments), 2.2 million files for `single` and 7
   million for `ensemble`.
 
-## Local runs
+## Runs
 
-Machine: a Docker sandbox on an Apple Silicon Mac. 8 cores, 11 GB of memory, Ubuntu 26.04, GCC 15.2,
-Open MPI, Python 3.14. `$WORK` is on the sandbox's bind mount of the host filesystem (virtiofs),
-which is slow for small-file work. Dropping caches in the sandbox clears the guest's page cache but
-not the host's, so "cold" here is colder than warm but not fully cold.
+### Sandbox (pipeline development only)
+
+A Docker sandbox on an Apple Silicon Mac: 8 cores, 11 GB of memory, no swap, Ubuntu 26.04, GCC 15.2,
+Open MPI, Python 3.14. The branch was developed and the pipeline proven here. It is too small for the
+measurement itself: a full VPU 10U `ensemble` would not fit in memory, and the first full VPU 10U
+`single` run is what found the C module's descriptor leak. No full-scale timings were taken.
+
+What was run:
+
+- The BMI test suites (`test_bmi_c`, `_cpp`, `_fortran`, `_python`, `_multi`), in serial builds with
+  and without NetCDF. All pass.
+- The equivalence check on 300 catchments, for `single` and `ensemble`, serially and under MPI. All
+  checksums match.
+- The whole of `run_all.sh` on VPU 06 (10,023 catchments), with the tooling run under Python 3.8, as a
+  last test of the pipeline before moving. One repetition, warm, with the work directory on the
+  container's overlay filesystem (local, fast):
+
+| scenario | catchments | ranks | variant | aux_attribute_join | formulations | init_total | maxrss_mb |
+|---|---|---|---|---|---|---|---|
+| single | 10023 | 1 | file | 0.00 | 2.31 | 2.58 | 415 |
+| single | 10023 | 1 | params | 0.36 | 11.92 | 12.93 | 723 |
+| single | 10023 | 4 | file | 0.00 | 1.23 | 1.32 | 648 |
+| single | 10023 | 4 | params | 0.12 | 3.71 | 3.97 | 959 |
+| ensemble | 10023 | 1 | file | 0.00 | 17.67 | 18.08 | 1126 |
+| ensemble | 10023 | 1 | params | 1.04 | 86.70 | 89.86 | 2099 |
+| ensemble | 10023 | 4 | file | 0.00 | 10.51 | 10.66 | 1487 |
+| ensemble | 10023 | 4 | params | 0.44 | 32.02 | 33.20 | 2464 |
+
+These are single runs and not a result, but two things in them shape the plan for larger machines:
+
+- **With files that are cheap to read, `params` is several times slower than `file`**, and the time
+  is in `formulations`, not in the join. That is processor time in the framework: about 25
+  microseconds per parameter per module instance. It has not been profiled. The likely place is the
+  per-catchment handling of `model_params` (the formulation's config is copied and rebuilt as
+  `JSONProperty` and property tree objects for every catchment, and it now holds an entry per
+  parameter). So what `params` saves in file access has to be set against that, and on a
+  filesystem where small files are slow the balance may still go the other way. It also means the
+  mechanism as it stands is not what a real implementation would use at scale.
+- **Memory per catchment**, less the fixed cost of the hydrofabric: about 0.035 MB (`file`) and 0.065
+  MB (`params`) for `single`, and 0.105 MB and 0.2 MB for `ensemble`. For the whole superconus
+  hydrofabric (541,914 catchments) that is about 20 and 36 GB for `single`, and 57 and 110 GB for
+  `ensemble`, before the hydrofabric itself and, under MPI, every rank's copy of the nexus layer.
+
+### Dev workstation
+
+2 x Intel Xeon E5-2667 v3 (32 logical cores), 125 GB of memory. Work directory
+`/mnt/disk2/ngen_init_io_testing`, hydrofabric
+`/mnt/disk2/data/hydrofabric/v4_0/superconus_ngen_conus_subset.gpkg`. Neither the filesystem nor the
+paths are those of the system where the slowness was first seen; this is the second data point and a
+rehearsal of deploying there.
+
+Plan, in order:
+
+1. Preflight, build both configurations, run the BMI test suites.
+2. VPU 10U, all six scenarios, at 1, 8 and 16 ranks, three repetitions, warm (unattended).
+3. VPU 10U cold runs of `single` and `ensemble` at 1 and 16 ranks, two repetitions (attended).
+4. From the memory measured in step 2, decide what of the whole hydrofabric fits: `single` should;
+   `ensemble` is marginal for `params`.
+5. Profile a `params` run with `perf` to see where its time in `formulations` goes.
 
 Results are added below as the runs are done.

@@ -19,6 +19,7 @@ file for the whole procedure.
 
 Subcommands
 -----------
+preflight   Report what a machine has that bears on the measurement, before anything is run on it.
 subset      Cut a self-consistent hydrofabric GeoPackage for one or more VPUs out of a larger one.
 generate    Write everything a scenario needs: init config files, the auxiliary GeoPackage and the
             realization configs of both variants.
@@ -30,9 +31,11 @@ summarize   Tabulate the timings that ``run`` recorded.
 import argparse
 import csv
 import hashlib
+import importlib.util
 import json
 import multiprocessing
 import os
+import resource
 import shlex
 import shutil
 import sqlite3
@@ -41,6 +44,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 from collections import OrderedDict
 from pathlib import Path
 
@@ -54,6 +58,13 @@ VARIANTS = ("file", "params")
 BENCH_ENV_VAR = "TEST_BMI_INIT_BENCH"
 
 SHARED_LIB_SUFFIX = "dylib" if sys.platform == "darwin" else "so"
+
+#: What a person is asked to run to drop the page cache. This is never run from here.
+DROP_CACHES_COMMAND = "sync; echo 3 | sudo tee /proc/sys/vm/drop_caches"
+
+#: Longest catchment id list that can be handed to ngen as one command line argument (Linux allows
+#: 128 KiB per argument).
+MAX_SUBSET_ARGUMENT = 120000
 
 #: What differs between the test modules of each language.
 #:
@@ -104,6 +115,28 @@ LANGUAGES = {
 # ----------------------------------------------------------------------------------------------------
 # Scenarios and values
 # ----------------------------------------------------------------------------------------------------
+
+def sqlite_uri(path, read_only=False):
+    """
+    The URI filename of an SQLite database.
+
+    Opening a connection by URI also lets that connection ATTACH by URI, which not every build of
+    SQLite allows otherwise.
+
+    Parameters
+    ----------
+    path : Path
+        The database file.
+    read_only : bool
+        Whether to open it read-only.
+
+    Returns
+    -------
+    str
+        The URI, to be used with ``sqlite3.connect(..., uri=True)``.
+    """
+    return "file:" + urllib.parse.quote(str(Path(path).resolve())) + ("?mode=ro" if read_only else "")
+
 
 def load_scenario(manifest_path, name, param_count=None):
     """
@@ -267,7 +300,7 @@ def read_catchment_ids(hydrofabric, limit=None):
     list of str
         The ids.
     """
-    connection = sqlite3.connect(f"file:{Path(hydrofabric).resolve()}?mode=ro", uri=True)
+    connection = sqlite3.connect(sqlite_uri(hydrofabric, read_only=True), uri=True)
     try:
         ids = [row[0] for row in connection.execute("SELECT divide_id FROM divides ORDER BY fid")]
     finally:
@@ -276,6 +309,270 @@ def read_catchment_ids(hydrofabric, limit=None):
         step = len(ids) / limit
         ids = [ids[int(i * step)] for i in range(limit)]
     return ids
+
+
+# ----------------------------------------------------------------------------------------------------
+# preflight
+# ----------------------------------------------------------------------------------------------------
+
+def first_line_of(command):
+    """
+    The first line a command prints, for reporting a tool's version.
+
+    Parameters
+    ----------
+    command : list of str
+        The command.
+
+    Returns
+    -------
+    str or None
+        The line, or None if the command is not there or prints nothing.
+    """
+    if shutil.which(command[0]) is None:
+        return None
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = [line.strip() for line in result.stdout.decode(errors="replace").splitlines()
+             if any(character.isalnum() for character in line)]
+    return lines[0] if lines else None
+
+
+def mount_of(path):
+    """
+    The mount that a path is on.
+
+    Parameters
+    ----------
+    path : Path
+        An existing path.
+
+    Returns
+    -------
+    dict or None
+        ``device``, ``mount_point``, ``type`` and ``options`` from ``/proc/mounts``, or None where that
+        cannot be read.
+    """
+    try:
+        lines = Path("/proc/mounts").read_text().splitlines()
+    except OSError:
+        return None
+    path = str(path.resolve())
+    best = None
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        mount_point = fields[1].replace("\\040", " ")
+        if path == mount_point or path.startswith(mount_point.rstrip("/") + "/"):
+            if best is None or len(mount_point) >= len(best["mount_point"]):
+                best = {"device": fields[0], "mount_point": mount_point, "type": fields[2],
+                        "options": fields[3] if len(fields[3]) <= 200 else fields[3][:200] + "..."}
+    return best
+
+
+def probe_small_files(directory, count):
+    """
+    Time writing, reading and deleting small files, as a quick measure of a filesystem.
+
+    The files are the size of an init config file and are spread over directories the way a scenario's
+    are, but there are far fewer of them and they are read straight after being written, so the
+    figures say more about the cost of a file's metadata operations than about reading from storage.
+
+    Parameters
+    ----------
+    directory : Path
+        Where to work; a subdirectory is made and removed.
+    count : int
+        How many files.
+
+    Returns
+    -------
+    dict
+        Files per second for ``write``, ``stat``, ``read`` and ``delete``.
+    """
+    probe_dir = directory / f".preflight_probe_{os.getpid()}"
+    content = "\n".join(f"INIT_PARAM_{i:02d}={i * 1000.125}" for i in range(1, 26)) + "\n"
+    paths = [probe_dir / f"i{i % 4:02d}" / f"cat-{i}.ini" for i in range(count)]
+    rates = OrderedDict()
+    try:
+        for i in range(4):
+            (probe_dir / f"i{i:02d}").mkdir(parents=True, exist_ok=True)
+        started = time.time()
+        for path in paths:
+            with open(path, "w") as probe_file:
+                probe_file.write(content)
+        rates["write"] = count / max(time.time() - started, 1e-9)
+        started = time.time()
+        for path in paths:
+            os.stat(path)
+        rates["stat"] = count / max(time.time() - started, 1e-9)
+        started = time.time()
+        for path in paths:
+            with open(path) as probe_file:
+                probe_file.read()
+        rates["read"] = count / max(time.time() - started, 1e-9)
+        started = time.time()
+        for path in paths:
+            os.unlink(path)
+        rates["delete"] = count / max(time.time() - started, 1e-9)
+    finally:
+        shutil.rmtree(probe_dir, ignore_errors=True)
+    return OrderedDict((name, round(rate)) for name, rate in rates.items())
+
+
+def inspect_hydrofabric(path):
+    """
+    What a hydrofabric GeoPackage holds that the measurement depends on.
+
+    Parameters
+    ----------
+    path : Path
+        The GeoPackage.
+
+    Returns
+    -------
+    dict
+        Its size, which of the layers used are there, the divide and nexus counts, the divides per VPU,
+        and for how many divides ``divides.flowpath_toid`` differs from ``flowpaths.flowpath_toid``.
+    """
+    found = OrderedDict(path=str(path))
+    if not path.is_file():
+        found["error"] = "no such file"
+        return found
+    found["size_gb"] = round(path.stat().st_size / 1e9, 2)
+    db = sqlite3.connect(sqlite_uri(path, read_only=True), uri=True)
+    try:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        found["layers"] = OrderedDict((name, name in tables) for name in ("divides", "nexus", "flowpaths"))
+        if "divides" in tables:
+            found["divides"] = db.execute("SELECT COUNT(*) FROM divides").fetchone()[0]
+            columns = {row[1] for row in db.execute("PRAGMA table_info(divides)")}
+            if "vpuid" in columns:
+                found["divides_per_vpu"] = OrderedDict(
+                    (str(vpu), count) for vpu, count in
+                    db.execute("SELECT vpuid, COUNT(*) FROM divides GROUP BY vpuid ORDER BY vpuid"))
+            if "flowpaths" in tables and {"flowpath_id", "flowpath_toid"} <= columns:
+                found["divides_whose_toid_differs_from_flowpaths"] = db.execute(
+                    "SELECT COUNT(*) FROM divides d JOIN flowpaths f ON f.flowpath_id = d.flowpath_id "
+                    "WHERE d.flowpath_toid IS NOT f.flowpath_toid").fetchone()[0]
+        if "nexus" in tables:
+            found["nexuses"] = db.execute("SELECT COUNT(*) FROM nexus").fetchone()[0]
+    except sqlite3.Error as error:
+        found["error"] = str(error)
+    finally:
+        db.close()
+    return found
+
+
+def cmd_preflight(args):
+    """
+    Report what this machine has that bears on the measurement, and write it as JSON under the work dir.
+
+    Nothing is changed apart from the work directory being made if it is not there, the small file
+    probe's files being written and removed in it, and ``preflight.json`` being written to it.
+    """
+    report = OrderedDict()
+    uname = os.uname()
+    report["host"] = OrderedDict(name=uname.nodename, kernel=f"{uname.sysname} {uname.release}", machine=uname.machine)
+
+    cpu = OrderedDict(logical_cores=os.cpu_count())
+    try:
+        cpuinfo = Path("/proc/cpuinfo").read_text()
+        models = [line.split(":", 1)[1].strip() for line in cpuinfo.splitlines() if line.startswith("model name")]
+        if models:
+            cpu["model"] = models[0]
+        cores = set()
+        physical = None
+        for line in cpuinfo.splitlines():
+            if line.startswith("physical id"):
+                physical = line.split(":", 1)[1].strip()
+            elif line.startswith("core id"):
+                cores.add((physical, line.split(":", 1)[1].strip()))
+        if cores:
+            cpu["physical_cores"] = len(cores)
+    except OSError:
+        pass
+    report["cpu"] = cpu
+
+    memory = OrderedDict()
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            name, _, value = line.partition(":")
+            if name in ("MemTotal", "MemAvailable", "SwapTotal"):
+                memory[name + "_gb"] = round(int(value.split()[0]) / 1024.0 / 1024.0, 1)
+    except OSError:
+        pass
+    report["memory"] = memory
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    report["open_file_limit"] = OrderedDict(soft=soft, hard=hard)
+
+    report["python"] = OrderedDict(
+        executable=sys.executable,
+        version=sys.version.split()[0],
+        modules_this_python_has=OrderedDict((name, importlib.util.find_spec(name) is not None)
+                                            for name in ("numpy", "pandas", "yaml", "bmipy")))
+    report["tools"] = OrderedDict(
+        (command[0], first_line_of(command)) for command in (
+            ["cmake", "--version"], ["gcc", "--version"], ["g++", "--version"], ["gfortran", "--version"],
+            ["mpirun", "--version"], ["mpicxx", "--version"], ["srun", "--version"], ["git", "--version"]))
+
+    work = Path(args.work)
+    work_report = OrderedDict(path=str(work))
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        work = work.resolve()
+        work_report["path"] = str(work)
+        work_report["mount"] = mount_of(work)
+        stats = os.statvfs(work)
+        work_report["free_gb"] = round(stats.f_bavail * stats.f_frsize / 1e9, 1)
+        work_report["block_size"] = stats.f_bsize
+        work_report["inodes_free"] = stats.f_favail if stats.f_files else "not reported"
+        work_report["inodes_total"] = stats.f_files if stats.f_files else "not reported"
+        if args.probe_files > 0:
+            work_report["small_files_per_second"] = probe_small_files(work, args.probe_files)
+    except OSError as error:
+        work_report["error"] = str(error)
+    report["work_dir"] = work_report
+
+    if args.hydrofabric:
+        report["hydrofabric"] = inspect_hydrofabric(Path(args.hydrofabric))
+        divides = report["hydrofabric"].get("divides")
+        if divides:
+            manifest = json.loads(Path(args.manifest).read_text())
+            needs = OrderedDict()
+            for name in manifest["scenarios"]:
+                instances = len(load_scenario(args.manifest, name)["instances"])
+                needs[name] = OrderedDict(
+                    module_instances_per_catchment=instances,
+                    init_config_files=divides * instances,
+                    init_config_gb_at_4k_each=round(divides * instances * 4096 / 1e9, 1))
+            report["whole_hydrofabric_would_need"] = needs
+
+    builds = OrderedDict()
+    for build_dir in args.build_dir:
+        build_dir = Path(build_dir)
+        wanted = ["ngen", "partitionGenerator"] + [
+            spec["library"].format(suffix=SHARED_LIB_SUFFIX) for spec in LANGUAGES.values() if spec["library"]]
+        builds[str(build_dir)] = OrderedDict((name, (build_dir / name).exists()) for name in wanted)
+    if builds:
+        report["builds"] = builds
+
+    def show(value, indent=0):
+        for key, item in value.items():
+            if isinstance(item, dict):
+                print(" " * indent + f"{key}:")
+                show(item, indent + 2)
+            else:
+                print(" " * indent + f"{key}: {item}")
+
+    show(report)
+    if "error" not in work_report:
+        (work / "preflight.json").write_text(json.dumps(report, indent=2) + "\n")
+        print(f"\nwritten to {work / 'preflight.json'}")
 
 
 # ----------------------------------------------------------------------------------------------------
@@ -306,8 +603,8 @@ def cmd_subset(args):
     out.parent.mkdir(parents=True, exist_ok=True)
 
     started = time.time()
-    db = sqlite3.connect(out)
-    db.execute("ATTACH DATABASE ? AS src", (f"file:{source}?mode=ro",))
+    db = sqlite3.connect(sqlite_uri(out), uri=True)
+    db.execute("ATTACH DATABASE ? AS src", (sqlite_uri(source, read_only=True),))
     db.execute(f"PRAGMA application_id = {db.execute('PRAGMA src.application_id').fetchone()[0]}")
     db.execute(f"PRAGMA user_version = {db.execute('PRAGMA src.user_version').fetchone()[0]}")
 
@@ -461,10 +758,13 @@ def write_aux_geopackage(path, scenario, catchment_ids, layout):
             srs_name TEXT NOT NULL, srs_id INTEGER NOT NULL PRIMARY KEY, organization TEXT NOT NULL,
             organization_coordsys_id INTEGER NOT NULL, definition TEXT NOT NULL, description TEXT);
         INSERT INTO gpkg_spatial_ref_sys VALUES
-            ('Undefined Cartesian SRS', -1, 'NONE', -1, 'undefined', 'undefined Cartesian coordinate reference system'),
-            ('Undefined geographic SRS', 0, 'NONE', 0, 'undefined', 'undefined geographic coordinate reference system'),
+            ('Undefined Cartesian SRS', -1, 'NONE', -1, 'undefined',
+             'undefined Cartesian coordinate reference system'),
+            ('Undefined geographic SRS', 0, 'NONE', 0, 'undefined',
+             'undefined geographic coordinate reference system'),
             ('WGS 84 geodetic', 4326, 'EPSG', 4326,
-             'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]',
+             'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],' ||
+             'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]',
              'longitude/latitude coordinates in decimal degrees on the WGS 84 spheroid');
         CREATE TABLE gpkg_contents (
             table_name TEXT NOT NULL PRIMARY KEY, data_type TEXT NOT NULL, identifier TEXT UNIQUE,
@@ -479,9 +779,11 @@ def write_aux_geopackage(path, scenario, catchment_ids, layout):
     def create_table(table, columns):
         column_sql = ", ".join(f"{quote(name)} {kind}" for name, kind in columns)
         db.execute(
-            f"CREATE TABLE {quote(table)} (fid INTEGER PRIMARY KEY AUTOINCREMENT, divide_id TEXT NOT NULL, {column_sql})")
+            f"CREATE TABLE {quote(table)} "
+            f"(fid INTEGER PRIMARY KEY AUTOINCREMENT, divide_id TEXT NOT NULL, {column_sql})")
         db.execute(
-            "INSERT INTO gpkg_contents (table_name, data_type, identifier) VALUES (?, 'attributes', ?)", (table, table))
+            "INSERT INTO gpkg_contents (table_name, data_type, identifier) VALUES (?, 'attributes', ?)",
+            (table, table))
         return (f"INSERT INTO {quote(table)} (divide_id, {', '.join(quote(name) for name, _ in columns)}) "
                 f"VALUES ({', '.join('?' for _ in range(len(columns) + 1))})")
 
@@ -491,7 +793,8 @@ def write_aux_geopackage(path, scenario, catchment_ids, layout):
     if layout == "per_instance":
         for instance, language in scenario["instances"]:
             sample = instance_values(seed, sample_id, instance, language, param_count)
-            insert = create_table(aux_table_name(instance), [(name, sql_type(value)) for name, value in sample.items()])
+            insert = create_table(aux_table_name(instance),
+                                  [(name, sql_type(value)) for name, value in sample.items()])
             db.executemany(insert, (
                 [catchment_id, *instance_values(seed, catchment_id, instance, language, param_count).values()]
                 for catchment_id in catchment_ids))
@@ -685,20 +988,75 @@ def cmd_generate(args):
 # run
 # ----------------------------------------------------------------------------------------------------
 
-def drop_caches():
+def page_cache_mb():
     """
-    Drop the page cache, dentries and inodes, so that the next run reads from storage.
+    The size of the page cache.
+
+    Returns
+    -------
+    float or None
+        Megabytes, or None where ``/proc/meminfo`` cannot be read.
+    """
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("Cached:"):
+                return int(line.split()[1]) / 1024.0
+    except OSError:
+        pass
+    return None
+
+
+def drop_caches(how, label):
+    """
+    Have the page cache, dentries and inodes dropped, so that the next run reads from storage.
+
+    Dropping them needs root. Nothing here uses ``sudo``: either this process is root already, or the
+    person at the terminal is asked to drop them and say when it is done.
+
+    Parameters
+    ----------
+    how : str
+        ``direct`` to write to ``/proc/sys/vm/drop_caches`` from here, which only root can; ``prompt``
+        to ask the person at the terminal to do it; ``skip`` to not do it.
+    label : str
+        The run that this is for, to show in the prompt.
 
     Returns
     -------
     bool
-        Whether it could be done, which needs root or passwordless sudo.
+        Whether the caches were dropped, as far as can be told.
     """
-    subprocess.run(["sync"], check=False)
-    command = ["sh", "-c", "echo 3 > /proc/sys/vm/drop_caches"]
-    if os.geteuid() != 0:
-        command = ["sudo", "-n"] + command
-    return subprocess.run(command, capture_output=True, check=False).returncode == 0
+    if how == "direct":
+        if os.geteuid() != 0:
+            print("  --drop-caches direct needs this to be run as root")
+            return False
+        subprocess.run(["sync"], check=False)
+        try:
+            Path("/proc/sys/vm/drop_caches").write_text("3\n")
+        except OSError as error:
+            print(f"  could not drop caches: {error}")
+            return False
+        return True
+    if how == "prompt":
+        if not sys.stdin.isatty():
+            print("  no terminal to ask for the caches to be dropped at")
+            return False
+        before = page_cache_mb()
+        print(f"  [{label}] in another terminal run:  {DROP_CACHES_COMMAND}")
+        question = "  then press Enter here (or type 'skip' to leave out the cold runs): "
+        while True:
+            answer = input(question).strip().lower()
+            if answer == "skip":
+                return False
+            after = page_cache_mb()
+            if before is None or after is None:
+                return True
+            if answer == "go" or after <= 0.9 * before:
+                print(f"  page cache is now {after:.0f} MB (was {before:.0f} MB)")
+                return True
+            print(f"  the page cache has not shrunk: {after:.0f} MB, was {before:.0f} MB")
+            question = "  press Enter to look again, or type 'go' to run anyway or 'skip': "
+    return False
 
 
 def parse_bench_lines(text):
@@ -746,10 +1104,15 @@ def cmd_run(args):
         catchment_subset = "all"
     else:
         catchment_subset = ",".join((scenario_dir / "catchment_ids.txt").read_text().split())
+        if len(catchment_subset) > MAX_SUBSET_ARGUMENT:
+            raise SystemExit("Too many catchments to name on ngen's command line. Rather than generate with "
+                             "--limit, cut a smaller hydrofabric with 'subset' and generate for all of it.")
 
     partition = None
     if args.ranks > 1:
-        partition = Path(args.partition).resolve() if args.partition else scenario_dir / f"partitions_{args.ranks}.json"
+        partition = scenario_dir / f"partitions_{args.ranks}.json"
+        if args.partition:
+            partition = Path(args.partition).resolve()
         if not partition.exists():
             command = [str(build_dir / "partitionGenerator"), str(hydrofabric), str(hydrofabric), str(partition),
                        str(args.ranks), "" if catchment_subset == "all" else catchment_subset, ""]
@@ -766,17 +1129,16 @@ def cmd_run(args):
             command = shlex.split(args.launcher.format(ranks=args.ranks)) + command + [str(partition)]
         for cache in args.cache:
             for repetition in range(1, args.repetitions + 1):
-                dropped = None
-                if cache == "cold":
-                    dropped = drop_caches()
-                    if not dropped:
-                        print(f"  could not drop caches; skipping the cold runs of '{variant}'")
-                        break
                 label = f"{variant}{'_check' if args.check else ''}_r{args.ranks}_{cache}_{repetition}"
+                if cache == "cold" and not drop_caches(args.drop_caches, label):
+                    print(f"  caches not dropped; skipping the cold runs of '{variant}'")
+                    break
+                cache_mb = page_cache_mb()
                 shown = [arg if len(arg) <= 200 else arg[:60] + "..." for arg in command]
                 print(f"+ {label}: " + " ".join(shlex.quote(arg) for arg in shown), flush=True)
                 started = time.time()
-                with open(runs_dir / f"{label}.stdout", "w") as stdout, open(runs_dir / f"{label}.stderr", "w") as stderr:
+                with open(runs_dir / f"{label}.stdout", "w") as stdout, \
+                        open(runs_dir / f"{label}.stderr", "w") as stderr:
                     result = subprocess.run(command, stdout=stdout, stderr=stderr, env=environment, cwd=scenario_dir,
                                             check=False)
                 elapsed = time.time() - started
@@ -784,6 +1146,7 @@ def cmd_run(args):
                 record = {
                     "label": label,
                     "scenario": generation["scenario"],
+                    "catchments": generation["catchments"],
                     "variant": variant,
                     "check": bool(args.check),
                     "ranks": args.ranks,
@@ -793,6 +1156,7 @@ def cmd_run(args):
                     "returncode": result.returncode,
                     "process_seconds": round(elapsed, 3),
                     "host": os.uname().nodename,
+                    "page_cache_mb_at_start": None if cache_mb is None else round(cache_mb),
                     "ngen_revision": generation["source_revision"],
                     "started": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(started)),
                     "phases": reports,
@@ -897,15 +1261,16 @@ def cmd_summarize(args):
     if args.csv:
         with open(args.csv, "w", newline="") as csv_file:
             writer = csv.writer(csv_file)
-            writer.writerow(["scenario", "variant", "ranks", "cache", "repetition", "returncode", "rank", "phase",
-                             "wall_s", *resource_fields])
+            writer.writerow(["scenario", "catchments", "variant", "ranks", "cache", "repetition", "returncode",
+                             "rank", "phase", "wall_s", *resource_fields])
             for record in records:
                 if record["check"]:
                     continue
                 for report in record["phases"]:
-                    writer.writerow([record["scenario"], record["variant"], record["ranks"], record["cache"],
-                                     record["repetition"], record["returncode"], report["rank"], report["phase"],
-                                     report["wall_s"], *(report[field] for field in resource_fields)])
+                    writer.writerow([record["scenario"], record.get("catchments", ""), record["variant"],
+                                     record["ranks"], record["cache"], record["repetition"], record["returncode"],
+                                     report["rank"], report["phase"], report["wall_s"],
+                                     *(report[field] for field in resource_fields)])
 
     # A run's figure for a phase is the slowest rank's time; for memory, the sum over ranks of the peak;
     # for the read counts, the sum over ranks at the end of init. A configuration's is the median over
@@ -915,7 +1280,8 @@ def cmd_summarize(args):
     for record in records:
         if record["check"] or record["returncode"] != 0:
             continue
-        key = (record["scenario"], record["ranks"], record["cache"], record["variant"])
+        key = (record["scenario"], record.get("catchments", ""), record["ranks"], record["cache"],
+               record["variant"])
         run = {phase: max((r["wall_s"] for r in record["phases"] if r["phase"] == phase), default=float("nan"))
                for phase in phases}
         final = [r for r in record["phases"] if r["phase"] == "init_total"]
@@ -926,14 +1292,15 @@ def cmd_summarize(args):
         groups.setdefault(key, []).append(run)
 
     columns = [*phases, "maxrss_mb", "rchar_mb", "syscr", "inblock"]
-    lines = ["| scenario | ranks | cache | variant | runs | " + " | ".join(columns) + " |",
-             "|---|---|---|---|---|" + "---|" * len(columns)]
-    for (scenario, ranks, cache, variant), runs in groups.items():
+    lines = ["| scenario | catchments | ranks | cache | variant | runs | " + " | ".join(columns) + " |",
+             "|---|---|---|---|---|---|" + "---|" * len(columns)]
+    for (scenario, catchments, ranks, cache, variant), runs in groups.items():
         cells = []
         for column in columns:
             value = statistics.median(run[column] for run in runs)
             cells.append(f"{value:.2f}" if column in phases else f"{value:.0f}")
-        lines.append(f"| {scenario} | {ranks} | {cache} | {variant} | {len(runs)} | " + " | ".join(cells) + " |")
+        lines.append(f"| {scenario} | {catchments} | {ranks} | {cache} | {variant} | {len(runs)} | "
+                     + " | ".join(cells) + " |")
     print("\n".join(lines))
     print("\nTimes are seconds of wall time, the slowest rank's, median of the runs. maxrss_mb is the sum over "
           "ranks of peak resident memory. rchar_mb, syscr and inblock are megabytes read, read system calls and "
@@ -946,6 +1313,16 @@ def main():
     here = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
+
+    preflight = subparsers.add_parser("preflight", help="report what this machine has that bears on the runs")
+    preflight.add_argument("--work", required=True, help="the directory the scenarios would be written under")
+    preflight.add_argument("--hydrofabric", help="the hydrofabric GeoPackage that would be used")
+    preflight.add_argument("--build-dir", nargs="*", default=[], help="ngen build directories to look in")
+    preflight.add_argument("--manifest", default=str(here / "scenarios.json"), help="the scenario manifest")
+    preflight.add_argument("--probe-files", type=int, default=5000,
+                           help="small files to write, read and delete under --work as a quick measure of the "
+                                "filesystem (default: 5000; 0 for none)")
+    preflight.set_defaults(function=cmd_preflight)
 
     subset = subparsers.add_parser("subset", help="cut VPUs out of a v4 hydrofabric GeoPackage")
     subset.add_argument("--source", required=True, help="the hydrofabric GeoPackage to cut from")
@@ -979,8 +1356,13 @@ def main():
                      help="what to launch an MPI run with; {ranks} is replaced (default: 'mpirun -n {ranks}')")
     run.add_argument("--partition", help="partition config for an MPI run (default: generated)")
     run.add_argument("--repetitions", type=int, default=3)
-    run.add_argument("--cache", nargs="+", choices=("cold", "warm"), default=["cold", "warm"],
-                     help="run with the page cache dropped first (cold), as left by earlier runs (warm), or both")
+    run.add_argument("--cache", nargs="+", choices=("cold", "warm"), default=["warm"],
+                     help="run with the page cache as earlier runs left it (warm, the default), dropped before "
+                          "each run (cold), or both")
+    run.add_argument("--drop-caches", choices=("prompt", "direct", "skip"), default="prompt",
+                     help="how the page cache gets dropped for a cold run: 'prompt' asks at the terminal for "
+                          "it to be done by hand (default); 'direct' does it from here, which needs this to be "
+                          "run as root; 'skip' leaves the cold runs out. sudo is never used.")
     run.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
     run.add_argument("--check", action="store_true",
                      help="run the configs that write the checksums as catchment output, for the check subcommand")
@@ -998,6 +1380,8 @@ def main():
     summarize.add_argument("--csv", help="also write every phase report of every run and rank to this CSV file")
     summarize.set_defaults(function=cmd_summarize)
 
+    if sys.version_info < (3, 8):
+        raise SystemExit("Python 3.8 or later is needed")
     args = parser.parse_args()
     args.function(args)
 

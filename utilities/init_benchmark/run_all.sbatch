@@ -14,8 +14,8 @@
 # Dropping the page cache needs root, which a batch job will not have, so this runs "warm" only. Since
 # the first run of each variant comes straight after its inputs were generated, even that one reads
 # from a cache that is as warm as the node's memory allows. To approximate a cold run, generate in one
-# job and run in a later one on a different node (run_all.sh's steps can be run one by one; see
-# README.md).
+# job and run in a later one on a different node: submit this again with REUSE=1, which keeps the
+# inputs that are there (see README.md).
 
 set -euo pipefail
 
@@ -28,10 +28,11 @@ WORK=/path/on/the/filesystem/to/measure          # EDIT: where init configs are 
 
 export SERIAL_BUILD=/path/to/build-serial        # EDIT
 export MPI_BUILD=/path/to/build-mpi              # EDIT
-export RANKS="$SLURM_NTASKS"
+export RANKS="1 $SLURM_NTASKS"                   # a serial run, then one at every task
 export LAUNCHER="srun -n {ranks}"                # EDIT if MPI jobs are launched some other way
 export REPETITIONS=3
 export CACHE="warm"
+export REUSE="${REUSE:-0}"
 export JOBS="${SLURM_CPUS_ON_NODE:-8}"
 
 "$NGEN_SOURCE/utilities/init_benchmark/run_all.sh" "$HYDROFABRIC" "$WORK" single ensemble
