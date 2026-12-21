@@ -26,6 +26,7 @@ generate    Write everything a scenario needs: init config files, the auxiliary 
 run         Run ngen on a generated scenario, repeatedly, and record the timings.
 check       Compare the checksums both variants reported with each other and with what was generated.
 summarize   Tabulate the timings that ``run`` recorded.
+phases      Tabulate the timings in the standard output of ngen runs made by hand.
 """
 
 import argparse
@@ -950,7 +951,16 @@ def cmd_generate(args):
     aux_seconds = 0.0
     if "params" in args.variants:
         aux_started = time.time()
-        write_aux_geopackage(scenario_dir / "aux_params.gpkg", scenario, catchment_ids, args.aux_layout)
+        aux_path = scenario_dir / "aux_params.gpkg"
+        if args.aux_scratch:
+            # SQLite needs file locking, which not every filesystem gives, so write elsewhere and copy
+            scratch_path = Path(args.aux_scratch) / f"aux_params_{os.getpid()}.gpkg"
+            write_aux_geopackage(scratch_path, scenario, catchment_ids, args.aux_layout)
+            if aux_path.exists():
+                aux_path.unlink()
+            shutil.move(str(scratch_path), str(aux_path))
+        else:
+            write_aux_geopackage(aux_path, scenario, catchment_ids, args.aux_layout)
         aux_seconds = time.time() - aux_started
         print(f"  wrote aux_params.gpkg ({(scenario_dir / 'aux_params.gpkg').stat().st_size / 1e6:.1f} MB) "
               f"in {aux_seconds:.1f} s")
@@ -1309,6 +1319,35 @@ def cmd_summarize(args):
 
 # ----------------------------------------------------------------------------------------------------
 
+def cmd_phases(args):
+    """
+    Tabulate the phase reports in the standard output of ngen runs that were made by hand.
+
+    One row per file. A phase's time is the slowest rank's. The memory and read counts are sums over the
+    ranks, at the end of init.
+    """
+    phases = ("hydrofabric_read", "config_parse", "aux_attribute_join", "formulations", "remaining_init", "init_total")
+    print("| run | ranks | " + " | ".join(phases) + " | maxrss_gb | rchar_gb | syscr |")
+    print("|---|---|" + "---|" * (len(phases) + 3))
+    for name in args.stdout_files:
+        path = Path(name).resolve()
+        # A scenario's runs are in its runs directory, so name the scenario too
+        label = f"{path.parent.parent.name}/{path.stem}" if path.parent.name == "runs" else path.stem
+        reports = parse_bench_lines(path.read_text(errors="replace"))
+        final = [report for report in reports if report["phase"] == "init_total"]
+        if not final:
+            print(f"| {label} | 0 | no init_total reports: init did not finish |")
+            continue
+        cells = []
+        for phase in phases:
+            times = [report["wall_s"] for report in reports if report["phase"] == phase]
+            cells.append(f"{max(times):.2f}" if times else "")
+        cells.append(f"{sum(report['maxrss_kb'] for report in final) / 1024.0 / 1024.0:.1f}")
+        cells.append(f"{sum(report['rchar'] for report in final) / 1e9:.1f}")
+        cells.append(str(sum(report["syscr"] for report in final)))
+        print(f"| {label} | {len(final)} | " + " | ".join(cells) + " |")
+
+
 def main():
     here = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1344,6 +1383,9 @@ def main():
     generate.add_argument("--param-count", type=int, help="override the scenario's params per module instance")
     generate.add_argument("--aux-layout", choices=("per_instance", "single_table"), default="per_instance",
                           help="tables of the auxiliary GeoPackage (default: one per module instance)")
+    generate.add_argument("--aux-scratch",
+                          help="directory to write the auxiliary GeoPackage in before copying it into place, "
+                               "for when the output filesystem does not support the locking SQLite needs")
     generate.add_argument("--variants", nargs="+", choices=VARIANTS, default=list(VARIANTS))
     generate.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
                           help="processes to write init config files with")
@@ -1382,6 +1424,10 @@ def main():
 
     if sys.version_info < (3, 8):
         raise SystemExit("Python 3.8 or later is needed")
+    phases = subparsers.add_parser("phases", help="tabulate the timings in ngen standard output files")
+    phases.add_argument("stdout_files", nargs="+", help="standard output of ngen runs")
+    phases.set_defaults(function=cmd_phases)
+
     args = parser.parse_args()
     args.function(args)
 

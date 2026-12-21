@@ -18,10 +18,10 @@ this measurement and is not meant to be merged.
 
 | File | What it is |
 |---|---|
-| `init_bench.py` | All the tooling, as subcommands: `preflight`, `subset`, `generate`, `run`, `check`, `summarize`. Standard library only, Python 3.8 or later. |
+| `init_bench.py` | All the tooling, as subcommands: `preflight`, `subset`, `generate`, `run`, `check`, `summarize`, `phases`. Standard library only, Python 3.8 or later. |
 | `scenarios.json` | The scenarios: which module instances each catchment's formulation has. |
 | `run_all.sh` | Generates, checks and times scenarios, serially and under MPI, by calling `init_bench.py`. |
-| `run_all.sbatch` | Template for running `run_all.sh` under Slurm. |
+| `slurm/` | For a cluster: a settings file, one small batch script per step, and `submit.sh`, which submits them as a chain. See "On a Slurm cluster". |
 | `README.md` | This record. |
 
 ## What the branch changes in ngen
@@ -228,7 +228,7 @@ RANKS="1 8 16" utilities/init_benchmark/run_all.sh $HF $WORK single ensemble 2>&
 For each scenario this does steps 3a to 3d below, then 3e over all of them. Settings come from the
 environment (`SERIAL_BUILD`, `MPI_BUILD`, `RANKS`, `LAUNCHER`, `REPETITIONS`, `CACHE`,
 `DROP_CACHES`, `CHECK_LIMIT`, `JOBS`, `REUSE`); see the top of the script. By default the runs are
-warm only, so it can be left unattended. Under Slurm, edit and submit `run_all.sbatch`.
+warm only, so it can be left unattended. On a cluster, see "On a Slurm cluster" below instead.
 
 The steps can also be run one at a time:
 
@@ -317,6 +317,78 @@ python3 $T run $WORK/bench/ensemble --cache cold --repetitions 2 --build-dir $MP
 - **Scale.** The `file` variant needs one small file per module instance per catchment: for the
   whole superconus hydrofabric (about 540,000 catchments), 2.2 million files for `single` and 7
   million for `ensemble`.
+
+## On a Slurm cluster
+
+On a cluster the steps are separate jobs, so that each can be looked at on its own, and a timed run
+is a batch script whose body is one `srun ngen ...` line. Everything is in `slurm/`:
+
+| File | What it does |
+|---|---|
+| `settings.example.sh` | Every site-specific setting: paths, scenarios, rank count, `sbatch` options, environment set-up. Copy and edit. |
+| `partition.sbatch` | Runs `partitionGenerator` once, for the rank count of the timed runs. |
+| `generate.sbatch` | `init_bench.py generate` for one scenario: for 300 catchments (the check) and for the whole hydrofabric. |
+| `check.sbatch` | The equivalence check: both variants on the 300 catchments, then `init_bench.py check`. Fails if any checksum differs. |
+| `run.sbatch` | One timed `ngen` run of one variant. Leaves `<variant>_r<ranks>_<n>.stdout`, `.stderr` and `.info` (job id, nodes, times, revision) in the scenario's `runs/`. |
+| `submit.sh` | Submits all of the above as a chain with `--dependency`, so that only one job runs at a time. Without `--submit` it only prints the `sbatch` commands. |
+
+Only an MPI build is needed. There are no cold runs: the page cache cannot be dropped on a compute
+node, and on a parallel filesystem the servers have caches of their own. Repetitions are separate
+jobs, and each records the nodes it ran on, since a repeat on nodes that have just read the files
+is not the same as a first read.
+
+### Before anything is submitted
+
+Things to look at by hand, in place of `preflight`:
+
+```bash
+lfs quota -h -u $USER $WORK        # file count quota: `ensemble` needs 13 files per catchment
+lfs getstripe -d $WORK             # stripe count; whether small files are kept on the metadata target
+mount | grep -i lustre             # flock or localflock among the options? (see AUX_SCRATCH)
+sinfo -o "%P %D %c %m %l"          # partitions: nodes, cores and memory per node, time limit
+srun -n 1 bash -c 'ulimit -n; nproc; free -g | head -2'
+```
+
+### Steps
+
+1. Build the MPI configuration and run the BMI test suites (Procedure, step 1).
+2. Write the hydrofabric for all VPUs. It reads the whole source file, so do it in an allocation
+   or a job, not on a login node:
+
+   ```bash
+   python3 utilities/init_benchmark/init_bench.py subset --source $SOURCE_HF \
+       --out $WORK/hydrofabric/superconus_all.gpkg --vpu all
+   ```
+
+3. Copy `slurm/settings.example.sh` to somewhere outside the checkout and edit every line marked
+   `EDIT`.
+4. Print what would be submitted, and read it:
+
+   ```bash
+   utilities/init_benchmark/slurm/submit.sh /path/to/settings.sh
+   ```
+
+5. Submit:
+
+   ```bash
+   utilities/init_benchmark/slurm/submit.sh /path/to/settings.sh --submit
+   squeue -u $USER -o "%.10i %.28j %.10T %.20E %R"
+   ```
+
+6. As jobs finish, each one's output is in `$WORK/logs/<job name>-<job id>.out`. A timed run's ends
+   with its row of the results table. For all runs of a scenario together:
+
+   ```bash
+   python3 utilities/init_benchmark/init_bench.py phases $WORK/bench/ensemble/runs/*.stdout
+   ```
+
+To run a single step by hand in an allocation instead, set the variables `submit.sh` would have
+exported and run the script with `bash`:
+
+```bash
+SETTINGS=/path/to/settings.sh SCENARIO=ensemble VARIANT=file REPETITION=1 \
+    bash utilities/init_benchmark/slurm/run.sbatch
+```
 
 ## Runs
 
